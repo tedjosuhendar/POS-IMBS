@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { createOrderCore } from "@/lib/orders";
 import { errorResponse, fail, ok, str } from "@/lib/api";
 import { clientIp, hit } from "@/lib/rate-limit";
+import { publicOrderToken } from "@/lib/auth";
+import { publicGatewayInfo } from "@/lib/midtrans";
 
 // Pesanan mandiri dari QR meja atau Kiosk (tanpa login staf)
 export async function POST(req: Request) {
@@ -47,7 +49,10 @@ export async function POST(req: Request) {
       { timeout: 20000 }
     );
 
-    return ok({ order: { id: order.id, orderNo: order.orderNo, total: order.total, status: order.status } });
+    return ok({
+      order: { id: order.id, orderNo: order.orderNo, total: order.total, status: order.status, payToken: publicOrderToken(order.id) },
+      gateway: publicGatewayInfo(),
+    });
   } catch (e) {
     return errorResponse(e);
   }

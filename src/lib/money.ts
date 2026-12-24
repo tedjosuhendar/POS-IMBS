@@ -58,20 +58,20 @@ export const ORDER_STATUS: Record<string, string> = {
   CANCELLED: "Batal",
 };
 
+import { dateKey as dateKeyWib, periodKey as periodKeyWib } from "./time";
+
+/** Tanggal kalender WIB (YYYY-MM-DD). */
 export function dateKey(d: Date) {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
+  return dateKeyWib(d);
 }
 
+/** Periode bulanan WIB (YYYY-MM). */
 export function periodKey(d: Date) {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  return periodKeyWib(d);
 }
 
 export function pickNo(prefix: string) {
-  const d = new Date();
-  const ymd = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  const ymd = dateKeyWib(new Date()).slice(2).replace(/-/g, "");
   const rand = Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, "0");
   return `${prefix}-${ymd}-${rand}`;
 }

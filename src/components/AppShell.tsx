@@ -24,6 +24,7 @@ import {
   ArrowSquareIn,
   Monitor,
   QrCode,
+  ShieldCheck,
 } from "@phosphor-icons/react";
 import { NAV_GROUPS, ROLE_LABEL, can } from "@/lib/access";
 
@@ -45,6 +46,7 @@ const ICONS: Record<string, React.ComponentType<{ size?: number; weight?: "thin"
   "/accounting": BookOpen,
   "/assets": Buildings,
   "/settings": Gear,
+  "/audit": ShieldCheck,
 };
 
 export default function AppShell({

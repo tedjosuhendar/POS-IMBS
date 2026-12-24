@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { postJournal, CASH_CODE, OPEX_CODE } from "@/lib/accounting";
 import { roundRp } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(req: Request) {
   const { user, error } = await guard("pos");
@@ -69,6 +70,15 @@ export async function POST(req: Request) {
         }
         const cashOrders = orders.length;
         return { shift: closed, summary: { orders: cashOrders, cashSales, expectedCash, difference } };
+      });
+      await logAudit(prisma, {
+        userId: user.id,
+        userName: user.name,
+        branchId,
+        action: "SHIFT_CLOSE",
+        entity: "Shift",
+        entityId: result.shift.id,
+        detail: result.summary,
       });
       return ok(result);
     }

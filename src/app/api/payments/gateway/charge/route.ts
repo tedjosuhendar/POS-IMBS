@@ -12,13 +12,13 @@ export async function POST(req: Request) {
     const orderId = str(body.orderId);
     const method = str(body.method).toUpperCase();
     if (!orderId) throw new Error("Pesanan wajib dipilih");
-    if (method !== "QRIS" && method !== "VA") throw new Error("Metode gateway harus QRIS atau VA");
+    if (!["QRIS", "VA", "GOPAY", "SHOPEEPAY"].includes(method)) throw new Error("Metode gateway harus QRIS, VA, GoPay, atau ShopeePay");
 
     const order = await prisma.order.findUnique({ where: { id: orderId } });
     if (!order) throw new Error("Pesanan tidak ditemukan");
     assertBranch(user, order.branchId);
 
-    const result = await startGatewayCharge({ orderId, method, bank: str(body.bank) || undefined });
+    const result = await startGatewayCharge({ orderId, method: method as "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY", bank: str(body.bank) || undefined });
     return ok({
       payment: paymentView(result.payment, result.order.orderNo),
       reused: result.reused,

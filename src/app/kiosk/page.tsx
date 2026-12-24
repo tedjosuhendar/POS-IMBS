@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import SelfOrderClient from "@/components/SelfOrderClient";
+import { publicGatewayInfo } from "@/lib/midtrans";
 
 export const dynamic = "force-dynamic";
 
@@ -44,6 +45,7 @@ export default async function KioskPage({ searchParams }: { searchParams: Promis
       )}
       <SelfOrderClient
         mode="KIOSK"
+        gateway={publicGatewayInfo()}
         branch={{ id: branch.id, name: branch.name, taxRate: branch.taxRate, serviceRate: branch.serviceRate }}
         table={null}
         catalog={categories

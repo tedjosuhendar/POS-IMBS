@@ -7,7 +7,17 @@ import { safeEqual } from "./auth";
  */
 
 export type GatewayMode = "simulate" | "sandbox" | "production";
-export type GatewayMethod = "QRIS" | "VA";
+export type GatewayMethod = "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY";
+
+export const EWALLET_METHODS: { code: string; label: string }[] = [
+  { code: "GOPAY", label: "GoPay" },
+  { code: "SHOPEEPAY", label: "ShopeePay" },
+];
+
+/** Metode yang diproses lewat gateway saat gateway aktif. */
+export function getGatewayInfoMethods(cfg: GatewayConfig = getGatewayConfig()) {
+  return cfg.enabled ? ["QRIS", "VA", ...EWALLET_METHODS.map((m) => m.code)] : [];
+}
 export type PaymentState = "PAID" | "PENDING" | "EXPIRED" | "FAILED" | "IGNORED";
 
 export const VA_BANKS: { code: string; label: string }[] = [
@@ -142,6 +152,28 @@ export async function chargeVa(cfg: GatewayConfig, input: { orderId: string; amo
     transactionId: typeof res.data.transaction_id === "string" ? res.data.transaction_id : null,
     vaNumber,
     bank: first?.bank || bank,
+    expiryTime: parseExpiry(res.data),
+  };
+}
+
+/** Charge dompet digital (GoPay / ShopeePay) lewat Midtrans Core API: QR atau deeplink aplikasi. */
+export async function chargeEwallet(cfg: GatewayConfig, input: { orderId: string; amount: number; channel: "gopay" | "shopeepay"; customerName?: string | null }) {
+  const res = await call(cfg, "POST", "/v2/charge", {
+    payment_type: input.channel,
+    transaction_details: { order_id: input.orderId, gross_amount: Math.round(input.amount) },
+    ...(input.customerName ? { customer_details: { first_name: input.customerName.slice(0, 40) } } : {}),
+    custom_expiry: { expiry_duration: 15, unit: "minute" },
+  });
+  if (!res.ok) return { ok: false as const, error: res.error || "Gagal membuat pembayaran dompet digital" };
+  const actions = Array.isArray(res.data.actions) ? (res.data.actions as { name?: string; url?: string }[]) : [];
+  const find = (names: string[]) => actions.find((a) => names.includes(a.name || "") && typeof a.url === "string");
+  const qrAction = find(["generate-qr-code-v2", "generate-qr-code"]);
+  const linkAction = find(["deeplink-redirect", "mobile-redirect"]);
+  return {
+    ok: true as const,
+    transactionId: typeof res.data.transaction_id === "string" ? res.data.transaction_id : null,
+    qrUrl: qrAction?.url || null,
+    deeplinkUrl: linkAction?.url || null,
     expiryTime: parseExpiry(res.data),
   };
 }

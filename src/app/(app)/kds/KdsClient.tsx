@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowClockwise, CheckCircle, CookingPot, Flame, BellRinging } from "@phosphor-icons/react";
-import { CHANNELS } from "@/lib/money";
+import { ArrowClockwise, CheckCircle, CookingPot, Flame, BellRinging, Printer } from "@phosphor-icons/react";
+import { CHANNELS, formatDate } from "@/lib/money";
+import { buildKitchenTicketEscPos } from "@/lib/escpos";
+import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter } from "@/lib/escpos-web";
 import { PageHeader, Badge, badgeTone } from "@/components/ui";
 
 type KdsItem = { id: string; name: string; qty: number; notes: string | null; packageOptions: string[] };
@@ -32,6 +34,37 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
   const [now, setNow] = useState(() => Date.now());
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [printerMsg, setPrinterMsg] = useState<string | null>(null);
+
+  async function pairPrinter() {
+    try {
+      const name = await pairUsbPrinter();
+      setPrinterMsg(`Printer ${name} siap dipakai`);
+    } catch (e) {
+      setPrinterMsg(printerErrorMessage(e));
+    }
+  }
+
+  async function printTicket(o: KdsOrder) {
+    setError(null);
+    try {
+      if (!hasUsbPrinter()) await pairUsbPrinter();
+      const bytes = buildKitchenTicketEscPos({
+        branchName: branch.name,
+        orderNo: o.orderNo,
+        channelText: CHANNELS[o.channel] || o.channel,
+        tableName: o.tableName,
+        customerName: o.customerName,
+        createdAtText: formatDate(o.createdAt, true),
+        items: o.items.map((i) => ({ name: i.name, qty: i.qty, notes: i.notes, options: i.packageOptions })),
+        notes: o.notes,
+      });
+      await sendEscPos(bytes);
+      setPrinterMsg(`Tiket dapur ${o.orderNo} terkirim ke printer`);
+    } catch (e) {
+      setPrinterMsg(printerErrorMessage(e));
+    }
+  }
 
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 30000);
@@ -71,6 +104,9 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
             <button onClick={() => setLang(lang === "id" ? "en" : "id")} className="btn btn-ghost btn-sm">
               {lang === "id" ? "Bahasa: Indonesia" : "Language: English"}
             </button>
+            <button onClick={pairPrinter} className="btn btn-ghost btn-sm">
+              <Printer size={14} weight="light" /> Hubungkan printer
+            </button>
             <button onClick={() => router.refresh()} className="btn btn-soft btn-sm">
               <ArrowClockwise size={14} weight="light" /> Segarkan
             </button>
@@ -79,6 +115,7 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
       />
 
       {error && <p role="alert" className="rounded-2xl bg-[#fbeceb] px-4 py-3 text-xs font-medium text-coral">{error}</p>}
+      {printerMsg && <p role="status" className="rounded-2xl bg-violet-soft/60 px-4 py-3 text-xs font-medium text-violet">{printerMsg}</p>}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {COLUMNS.map((col) => {
@@ -127,11 +164,16 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
                             <Badge tone={badgeTone(o.channel)}>{CHANNELS[o.channel] || o.channel}</Badge>
                             {o.paymentStatus === "UNPAID" && <Badge tone="coral">{t("Belum bayar", "Unpaid")}</Badge>}
                           </div>
-                          {col.action && (
-                            <button onClick={() => move(o, col.action!.next)} disabled={busyId === o.id} className={`btn btn-sm ${col.status === "READY" ? "btn-violet" : "btn-sun"}`}>
-                              {busyId === o.id ? "…" : t(col.action.id, col.action.en)}
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <button onClick={() => void printTicket(o)} className="btn btn-ghost btn-sm" title="Cetak tiket dapur ke printer termal">
+                              <Printer size={13} weight="light" /> Cetak tiket
                             </button>
-                          )}
+                            {col.action && (
+                              <button onClick={() => move(o, col.action!.next)} disabled={busyId === o.id} className={`btn btn-sm ${col.status === "READY" ? "btn-violet" : "btn-sun"}`}>
+                                {busyId === o.id ? "…" : t(col.action.id, col.action.en)}
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </article>
                     );

@@ -77,6 +77,28 @@ function startMock(): Promise<http.Server> {
           });
           return;
         }
+        if (p.payment_type === "gopay" || p.payment_type === "shopeepay") {
+          const txId = `tx-${p.payment_type}-${orderId}`;
+          const payload: Json = {
+            status_code: "201",
+            status_message: "Transaction is created",
+            transaction_id: txId,
+            order_id: orderId,
+            gross_amount: gross,
+            payment_type: p.payment_type,
+            transaction_status: "pending",
+            fraud_status: "accept",
+          };
+          mockState.set(orderId, payload);
+          send(200, {
+            ...payload,
+            actions: [
+              { name: "deeplink-redirect", method: "GET", url: `https://simulator.sandbox.midtrans.com/${p.payment_type}/deeplink/${orderId}` },
+              { name: "generate-qr-code", method: "GET", url: `${MOCK_BASE}/qr/${orderId}.png` },
+            ],
+          });
+          return;
+        }
         if (p.payment_type === "bank_transfer") {
           const bt = (p.bank_transfer || {}) as { bank?: string };
           const bank = bt.bank || "";
@@ -243,6 +265,20 @@ async function main() {
     check("QRIS langsung di POS ditolak saat gateway aktif", qrisDirect.status === 400);
     const crossCharge = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: (await createUnpaid(senopati.id, admin)).id, method: "QRIS" });
     check("kasir tidak bisa charge pesanan cabang lain", crossCharge.status === 400, JSON.stringify(crossCharge.data));
+
+    console.log("1b. Dompet digital GoPay / ShopeePay lewat Midtrans");
+    const orderGw = await createUnpaid(kemang.id, kasir);
+    const chargeGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderGw.id, method: "GOPAY" });
+    const payGw = chargeGw.data.payment as { id: string; status: string; deeplinkUrl: string | null; qrUrl: string | null };
+    check("charge GoPay 200 + deeplink tersimpan", chargeGw.status === 200 && payGw?.status === "PENDING" && String(payGw?.deeplinkUrl).includes("/gopay/deeplink/"), JSON.stringify(chargeGw.data).slice(0, 240));
+    const reuseGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderGw.id, method: "GOPAY" });
+    check("charge GoPay ulang memakai pembayaran yang sama", reuseGw.status === 200 && reuseGw.data.reused === true && (reuseGw.data.payment as { id: string }).id === payGw.id);
+    const orderSp = await createUnpaid(kemang.id, kasir);
+    const chargeSp = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderSp.id, method: "SHOPEEPAY" });
+    const paySp = chargeSp.data.payment as { status: string; deeplinkUrl: string | null };
+    check("charge ShopeePay 200 + deeplink tersimpan", chargeSp.status === 200 && paySp?.status === "PENDING" && String(paySp?.deeplinkUrl).includes("/shopeepay/deeplink/"), JSON.stringify(chargeSp.data).slice(0, 240));
+    const invalidGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderSp.id, method: "OVO" });
+    check("metode gateway tidak didukung ditolak", invalidGw.status === 400, `status ${invalidGw.status}`);
 
     console.log("2. Keamanan webhook & sinkronisasi status");
     const grossA = `${orderA.total}.00`;

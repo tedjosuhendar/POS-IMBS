@@ -23,7 +23,8 @@ export type ModuleKey =
   | "finance"
   | "accounting"
   | "assets"
-  | "settings";
+  | "settings"
+  | "audit";
 
 export const MODULE_ACCESS: Record<ModuleKey, Role[]> = {
   dashboard: ["SUPER_ADMIN", "ADMIN_POS", "KASIR", "KITCHEN", "GUDANG", "FINANCE"],
@@ -40,6 +41,7 @@ export const MODULE_ACCESS: Record<ModuleKey, Role[]> = {
   accounting: ["SUPER_ADMIN", "FINANCE"],
   assets: ["SUPER_ADMIN", "FINANCE"],
   settings: ["SUPER_ADMIN", "ADMIN_POS"],
+  audit: ["SUPER_ADMIN"],
 };
 
 export function can(role: string | undefined | null, module: ModuleKey) {
@@ -77,6 +79,9 @@ export const NAV_GROUPS: { label: string; items: { href: string; label: string; 
   },
   {
     label: "Sistem",
-    items: [{ href: "/settings", label: "Pengaturan", module: "settings" }],
+    items: [
+      { href: "/settings", label: "Pengaturan", module: "settings" },
+      { href: "/audit", label: "Jejak Audit", module: "audit" },
+    ],
   },
 ];

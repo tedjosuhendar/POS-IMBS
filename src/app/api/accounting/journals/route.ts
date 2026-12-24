@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { errorResponse, guard, num, ok, str } from "@/lib/api";
 import { postJournal } from "@/lib/accounting";
 import { roundRp } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 // General Journal / Memorial Journal
 export async function POST(req: Request) {
@@ -31,6 +32,15 @@ export async function POST(req: Request) {
         lines,
       })
     );
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      branchId,
+      action: "JOURNAL_MANUAL",
+      entity: "JournalEntry",
+      entityId: entry?.id,
+      detail: { memo, total: lines.reduce((s: number, l: { debit: number }) => s + l.debit, 0) },
+    });
     return ok({ entry });
   } catch (e) {
     return errorResponse(e);

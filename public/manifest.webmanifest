@@ -1,0 +1,16 @@
+{
+  "name": "IMBS POS — Point of Sale",
+  "short_name": "IMBS POS",
+  "description": "Sistem kasir, dapur, persediaan, dan keuangan multi-cabang IMBS.",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F5F4F9",
+  "theme_color": "#342C76",
+  "lang": "id",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}

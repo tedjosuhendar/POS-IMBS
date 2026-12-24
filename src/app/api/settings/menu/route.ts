@@ -1,9 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { errorResponse, guard, num, ok, str } from "@/lib/api";
 import { roundRp } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(req: Request) {
-  const { error } = await guard("settings");
+  const { user, error } = await guard("settings");
   if (error) return error;
   try {
     const body = await req.json();
@@ -26,6 +27,7 @@ export async function POST(req: Request) {
         color: str(body.color) || "#C4C0DB",
       },
     });
+    await logAudit(prisma, { userId: user.id, userName: user.name, action: "MENU_CREATE", entity: "MenuItem", entityId: menu.id, detail: { name, sku, price } });
     return ok({ menu });
   } catch (e) {
     return errorResponse(e);
@@ -33,7 +35,7 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const { error } = await guard("settings");
+  const { user, error } = await guard("settings");
   if (error) return error;
   try {
     const body = await req.json();
@@ -51,6 +53,7 @@ export async function PATCH(req: Request) {
     }
     if (typeof body.isActive === "boolean") data.isActive = body.isActive;
     if (str(body.name)) data.name = str(body.name);
+    const before = await prisma.menuItem.findUnique({ where: { id } });
     const menu = await prisma.menuItem.update({ where: { id }, data });
     // Harga khusus cabang (template harga per kanal/cabang)
     if (body.branchId && body.branchPrice !== undefined) {
@@ -63,6 +66,14 @@ export async function PATCH(req: Request) {
         create: { branchId: str(body.branchId), menuItemId: id, price: branchPrice },
       });
     }
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      action: "MENU_UPDATE",
+      entity: "MenuItem",
+      entityId: menu.id,
+      detail: { name: menu.name, priceBefore: before?.price, priceAfter: menu.price, isActive: menu.isActive, ...(body.branchPrice !== undefined ? { branchId: str(body.branchId), branchPrice: body.branchPrice } : {}) },
+    });
     return ok({ menu });
   } catch (e) {
     return errorResponse(e);

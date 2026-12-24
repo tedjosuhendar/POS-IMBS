@@ -4,6 +4,8 @@ import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import { formatIDR, formatDate, dateKey } from "@/lib/money";
+import { startOfDayWib, hourWib, weekdayWib } from "@/lib/time";
+import { computeMenuMargins } from "@/lib/reporting";
 import { Badge, Card, PageHeader, SectionTitle, EmptyState } from "@/components/ui";
 
 export const dynamic = "force-dynamic";
@@ -11,9 +13,7 @@ export const dynamic = "force-dynamic";
 const DAY_NAMES = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
 
 function startOfDay(d: Date) {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
+  return startOfDayWib(dateKey(d));
 }
 
 export default async function InsightsPage() {
@@ -83,7 +83,7 @@ export default async function InsightsPage() {
   const forecast = [1, 2, 3].map((offset) => {
     const d = new Date(today);
     d.setDate(d.getDate() + offset);
-    const wd = d.getDay();
+    const wd = weekdayWib(d);
     const ws = weekdaySums.get(wd);
     const factor = ws && overallDailyAvg > 0 ? Math.min(1.25, Math.max(0.75, ws.sum / ws.n / overallDailyAvg)) : 1;
     const value = Math.round((avg7 * factor) / 1000) * 1000;
@@ -95,7 +95,7 @@ export default async function InsightsPage() {
   const start14 = new Date(today);
   start14.setDate(start14.getDate() - 13);
   for (const o of orders30) {
-    if (o.createdAt >= start14) hours[o.createdAt.getHours()] += 1;
+    if (o.createdAt >= start14) hours[hourWib(o.createdAt)] += 1;
   }
   const hourRows: { hour: number; count: number }[] = [];
   for (let h = 8; h <= 21; h++) hourRows.push({ hour: h, count: hours[h] });
@@ -120,6 +120,8 @@ export default async function InsightsPage() {
     .map((b) => ({ name: b.item.name, unit: b.item.unit, qty: Math.max(0, b.qty), min: b.item.minStock, suggest: Math.max(0, Math.ceil(b.item.minStock * 2 - b.qty)) }))
     .sort((a, b) => a.qty / Math.max(1, a.min) - b.qty / Math.max(1, b.min))
     .slice(0, 4);
+
+  const margins = await computeMenuMargins(prisma, branch.id);
 
   const tomorrow = forecast[0];
   const recommendations: { title: string; detail: string; tone: "violet" | "olive" | "sun" }[] = [];
@@ -263,7 +265,44 @@ export default async function InsightsPage() {
           )}
         </Card>
 
-        <Card className="lg:col-span-2 xl:col-span-3" delay={3}>
+        <Card className="lg:col-span-2 xl:col-span-12" delay={3} coreClassName="p-5">
+          <SectionTitle aside={<span className="text-[11px] text-ink/40">HPP dihitung ulang dari resep terkini + faktor susut</span>}>Margin menu & rekayasa menu</SectionTitle>
+          {margins.length === 0 ? (
+            <p className="text-xs text-ink/50">Belum ada menu dengan resep BOM untuk dihitung marginnya.</p>
+          ) : (
+            <div className="thin-scroll -mx-2 overflow-x-auto px-2">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Menu</th>
+                    <th className="text-right">Harga jual</th>
+                    <th className="text-right">HPP resep</th>
+                    <th className="text-right">Margin</th>
+                    <th className="text-right">Margin %</th>
+                    <th>Kategori</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {margins.slice(0, 12).map((m) => (
+                    <tr key={m.id}>
+                      <td>
+                        <p className="font-semibold">{m.name}</p>
+                        <p className="text-[11px] text-ink/40">{m.sku}</p>
+                      </td>
+                      <td className="num whitespace-nowrap text-right">{formatIDR(m.price)}</td>
+                      <td className="num whitespace-nowrap text-right">{formatIDR(m.cost)}</td>
+                      <td className="num whitespace-nowrap text-right font-semibold">{formatIDR(m.margin)}</td>
+                      <td className={`num text-right font-semibold ${m.marginPct >= 50 ? "text-mint" : m.marginPct >= 25 ? "text-olive" : "text-coral"}`}>{m.marginPct}%</td>
+                      <td><Badge tone={m.marginPct >= 50 ? "mint" : m.marginPct >= 25 ? "olive" : "coral"}>{m.marginPct >= 50 ? "Bintang" : m.marginPct >= 25 ? "Andalan" : "Evaluasi harga"}</Badge></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+
+        <Card className="lg:col-span-2 xl:col-span-12" delay={3}>
           <SectionTitle>Perlu dicek (fraud)</SectionTitle>
           {flagged.length === 0 ? (
             <p className="text-xs text-ink/50">Tidak ada transaksi bertanda risiko dalam 7 hari terakhir.</p>

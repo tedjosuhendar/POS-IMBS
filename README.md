@@ -7,7 +7,13 @@ Palet warna mengikuti file `color pallete imbs.pdf`: indigo `#342C76` / `#342C75
 ## Modul
 
 - **Kasir (POS)** — dine-in & takeaway, meja (pilih, pindah, gabung, pisah tagihan), paket dengan pilihan isi, promo & voucher, diskon manual, split bayar (tunai, QRIS, dompet digital, EDC, VA), shift buka/tutup dengan rekonsiliasi kas, riwayat & cetak ulang rekap, simpan tagihan terbuka, mode offline dengan antrean sinkron otomatis, layar pelanggan.
-- **Pembayaran QRIS & Virtual Account** — mode simulasi untuk demo (default) atau Midtrans Core API sungguhan (sandbox/produksi) dengan webhook bertanda tangan, polling status, dan pembatalan otomatis saat kasir melunasi dengan cara lain. Lihat bagian *Payment gateway* di bawah.
+- **Pembayaran QRIS, Virtual Account, GoPay & ShopeePay** — mode simulasi untuk demo (default) atau Midtrans Core API sungguhan (sandbox/produksi) dengan webhook bertanda tangan, polling status, dan pembatalan otomatis saat kasir melunasi dengan cara lain. Lihat bagian *Payment gateway* di bawah.
+- **Refund & void terkontrol** — refund penuh pesanan lunas dengan PIN manajer (Super Admin/Admin POS), jurnal balik otomatis, stok bahan kembali, poin pelanggan ditarik, dan jejak audit.
+- **Bayar sendiri di QR meja & kiosk** — tamu dapat membayar tagihannya sendiri lewat QRIS/VA/dompet digital memakai token publik, tanpa menunggu kasir. Mode simulasi langsung melunasi tagihan.
+- **Kanal delivery (GoFood/GrabFood/ShopeeFood)** — webhook bertanda tangan HMAC membuat pesanan kanal `DELIVERY` yang sudah lunas (masuk Bank), idempoten per nomor pesanan platform.
+- **PWA & printer termal** — manifest + service worker untuk app shell offline, tombol pasang printer ESC/POS (WebUSB) untuk struk kasir dan tiket dapur.
+- **Tutup buku, laporan & audit** — neraca dan arus kas sederhana, tutup periode (YYYY-MM WIB) yang mengunci jurnal, margin menu dinamis dari resep + faktor susut, serta halaman Jejak Audit untuk Super Admin.
+- **Waktu operasional WIB** — batas hari/bulan laporan, rekap PPN harian, dan nomor dokumen memakai zona waktu Asia/Jakarta.
 - **Kanal pesanan** — QR meja (`/order/[branchId]/[tableId]`), Kiosk (`/kiosk`) dengan saran upsell, kanal GoFood/GrabFood/ShopeeFood tercatat di POS dan laporan.
 - **Kitchen Display** — antrean Antre → Dimasak → Siap → Selesai, dwibahasa, auto-refresh.
 - **Persediaan** — stok per cabang, simple transfer antar cabang dengan penerimaan, stock opname/wastage, buku mutasi.
@@ -114,12 +120,25 @@ Tanpa kunci Midtrans, mode simulasi tetap berjalan: QRIS/VA langsung dianggap lu
 
 ## Uji
 
+
 ```bash
-npm run smoke            # 73 pemeriksaan alur inti + keamanan terhadap server yang berjalan (port 3000)
-npm run check:payments   # 36 pemeriksaan gateway (QRIS, VA, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
+npm run smoke            # 113 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, keamanan terhadap server berjalan (port 3000)
+npm run check:payments   # 40 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
 ```
 
 `check:payments` tidak memanggil Midtrans sungguhan. Uji ini butuh build terbaru dan database seed; jalankan `npm run db:reset` setelahnya bila ingin data bersih.
+
+CI GitHub Actions (`.github/workflows/ci.yml`) menjalankan PostgreSQL 16, migrasi, seed, typecheck, build, `smoke`, dan `check:payments` otomatis pada setiap push ke `main`.
+
+## Env operasional tambahan
+
+| Env | Fungsi |
+|---|---|
+| `CHANNEL_WEBHOOK_SECRET` | Rahasia HMAC bersama untuk webhook kanal delivery; opsional ditimpa per kanal dengan `GOFOOD_WEBHOOK_SECRET`, `GRABFOOD_WEBHOOK_SECRET`, `SHOPEEFOOD_WEBHOOK_SECRET`. Wajib di produksi. |
+
+Endpoint webhook kanal: `POST /api/webhooks/channels/{GOFOOD|GRABFOOD|SHOPEEFOOD}` dengan header `x-channel-signature` (HMAC-SHA256 hex dari raw body). Payload: `{ externalOrderId, branchCode, customerName, notes, items: [{ sku, qty, notes }] }`. Tanpa env rahasia di produksi, webhook ditolak 404.
+
+Catatan: kolom uang di database masih `Float` dengan pembulatan `roundRp` terpusat; rencana migrasi ke `Decimal(18,2)` belum dikerjakan.
 
 | Skrip | Fungsi |
 |---|---|

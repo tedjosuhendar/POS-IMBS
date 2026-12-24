@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import SelfOrderClient from "@/components/SelfOrderClient";
+import { publicGatewayInfo } from "@/lib/midtrans";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +30,7 @@ export default async function QrOrderPage({ params }: { params: Promise<{ branch
   return (
     <SelfOrderClient
       mode="QR"
+      gateway={publicGatewayInfo()}
       branch={{ id: branch.id, name: branch.name, taxRate: branch.taxRate, serviceRate: branch.serviceRate }}
       table={{ id: table.id, name: table.name }}
       catalog={categories

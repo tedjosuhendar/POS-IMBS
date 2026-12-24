@@ -44,10 +44,10 @@ Next.js App Router  ──►  Server Component: baca data langsung via Prisma (
 ### Struktur folder utama
 
 ```
-prisma/schema.prisma        Skema pusat (34 model)
+prisma/schema.prisma        Skema pusat (37 model)
 prisma/migrations/          Migrasi SQL PostgreSQL (prisma migrate deploy)
 prisma/seed.ts              Data contoh 3 cabang, 14 hari transaksi, COA, aset, dll.
-scripts/smoke.ts            Uji asap 73 pemeriksaan terhadap server berjalan
+scripts/smoke.ts            Uji asap 113 pemeriksaan terhadap server berjalan
 scripts/payment-check.ts    Uji gateway QRIS/VA dengan server Midtrans tiruan lokal
 src/lib/orders.ts           Inti transaksi penjualan
 src/lib/inventory.ts        Ledger stok, konsumsi BOM, produksi
@@ -72,7 +72,7 @@ docs/ARSITEKTUR.md          Dokumen ini
 
 Database: **PostgreSQL 16+** (lokal, Docker, atau hosting terkelola). Skema dikelola lewat migrasi di `prisma/migrations/` dengan `prisma migrate deploy` (`npm run db:deploy`); saat mengubah skema, buat migrasi baru dengan `npx prisma migrate dev --name <nama>`. Untuk data uang, kolom `Float` masih dipakai; untuk produksi jangka panjang pertimbangkan `Decimal(18,2)`.
 
-### 3.1 Peta model (34 model)
+### 3.1 Peta model (37 model)
 
 | Domain | Model | Kunci relasi & catatan |
 |---|---|---|
@@ -283,7 +283,7 @@ Akun demo (sandi `demo1234`): `admin@imbs.id` (Super Admin), `adminpos@imbs.id`,
 
 ## 8. Catatan tinjauan ulang
 
-Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 73/73 dan `npm run check:payments` 36/36):
+Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 113/113 dan `npm run check:payments` 40/40):
 
 - **RBAC:** peran KITCHEN tidak lagi bisa melunasi pesanan, membuka/menutup shift, atau mengubah meja (hanya `guard("pos")`); pindah meja lewat PATCH pesanan juga butuh peran POS.
 - **Batas cabang:** KASIR tidak bisa melunasi, charge, split, atau memindahkan pesanan/meja/shift cabang lain; shift POS selalu ditentukan server, bukan dari klien.

@@ -3,6 +3,7 @@ import { errorResponse, fail, guard, ok, str } from "@/lib/api";
 import { hashPassword } from "@/lib/auth";
 import { ROLE_LABEL } from "@/lib/access";
 import { BRANCH_LOCKED_ROLES } from "@/lib/branch";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(req: Request) {
   const { user: actor, error } = await guard("settings");
@@ -26,6 +27,15 @@ export async function POST(req: Request) {
     if (BRANCH_LOCKED_ROLES.includes(role) && !branchId) throw new Error("Cabang wajib dipilih untuk peran Kasir, Dapur, dan Gudang");
     const user = await prisma.user.create({
       data: { name, email, role, pin, passwordHash: hashPassword(password), branchId },
+    });
+    await logAudit(prisma, {
+      userId: actor.id,
+      userName: actor.name,
+      branchId,
+      action: "USER_CREATE",
+      entity: "User",
+      entityId: user.id,
+      detail: { email, role, branchId },
     });
     return ok({ user: { id: user.id, name: user.name, email: user.email, role: user.role } });
   } catch (e) {

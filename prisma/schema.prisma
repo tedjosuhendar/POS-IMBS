@@ -257,9 +257,12 @@ model Order {
   idempotencyKey  String?   @unique
   createdAt       DateTime  @default(now())
   paidAt          DateTime?
+  refundedAt      DateTime?
+  refundTotal     Float     @default(0)
 
   items    OrderItem[]
   payments Payment[]
+  refunds  Refund[]
 }
 
 model OrderItem {
@@ -294,6 +297,7 @@ model Payment {
   vaNumber        String? // nomor virtual account
   bank            String? // bank virtual account (bca, bni, bri, permata)
   expiryTime      DateTime?
+  deeplinkUrl     String? // URL aplikasi dompet digital (GoPay/ShopeePay)
   lastSyncedAt    DateTime?
   paidAt          DateTime  @default(now())
   createdAt       DateTime  @default(now())
@@ -367,6 +371,7 @@ model BomLine {
   bom         Bom       @relation(fields: [bomId], references: [id], onDelete: Cascade)
   stockItemId String
   qty         Float
+  yieldFactor Float     @default(1) // hasil bersih / bahan terpakai (mis. 0,9 = susut 10%)
   stockItem   StockItem @relation(fields: [stockItemId], references: [id])
 }
 
@@ -541,6 +546,52 @@ model MaterialSaleItem {
   qty        Float
   price      Float
   unitCost   Float       @default(0)
+}
+
+// ─────────────────────────── Refund, Tutup Periode, Audit ───────────────────────────
+
+model Refund {
+  id         String   @id @default(cuid())
+  refundNo   String   @unique
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  branchId   String
+  amount     Float
+  reason     String
+  method     String   @default("CASH") // CASH | TRANSFER
+  restock    Boolean  @default(true)
+  approvedBy String?
+  createdBy  String?
+  journalNo  String?
+  createdAt  DateTime @default(now())
+
+  @@index([branchId, createdAt])
+}
+
+model PeriodClosing {
+  id       String   @id @default(cuid())
+  period   String   // YYYY-MM (WIB)
+  scope    String   // ALL atau branchId
+  closedBy String
+  closedAt DateTime @default(now())
+  notes    String?
+
+  @@unique([period, scope])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  userName  String?
+  branchId  String?
+  action    String
+  entity    String
+  entityId  String?
+  detail    String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entity, entityId])
 }
 
 // ─────────────────────────── Keuangan, Anggaran & Akuntansi ───────────────────────────

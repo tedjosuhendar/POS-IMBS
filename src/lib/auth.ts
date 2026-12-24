@@ -78,3 +78,13 @@ export async function requireSession() {
 }
 
 export type SessionUser = NonNullable<Awaited<ReturnType<typeof getSession>>>;
+
+/** Token rahasia untuk pelacakan pesanan publik (QR/kiosk) tanpa login. */
+export function publicOrderToken(orderId: string) {
+  return createHmac("sha256", secret()).update(`public-order:${orderId}`).digest("hex");
+}
+
+export function verifyPublicOrderToken(orderId: string, token: string) {
+  if (!orderId || !token) return false;
+  return safeEqual(publicOrderToken(orderId), token);
+}

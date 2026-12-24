@@ -92,7 +92,8 @@ export async function consumeStockItem(
         let cost = 0;
         const times = qty / bom.outputQty;
         for (const line of bom.lines) {
-          cost += await consumeStockItem(tx, branchId, line.stockItemId, line.qty * times, meta);
+          const need = (line.qty / Math.max(0.0001, line.yieldFactor || 1)) * times;
+          cost += await consumeStockItem(tx, branchId, line.stockItemId, need, meta);
         }
         return cost;
       }
@@ -124,12 +125,64 @@ export async function consumeMenuItem(
   let cost = 0;
   const times = qty / bom.outputQty;
   for (const line of bom.lines) {
-    cost += await consumeStockItem(tx, branchId, line.stockItemId, line.qty * times, {
+    const need = (line.qty / Math.max(0.0001, line.yieldFactor || 1)) * times;
+    cost += await consumeStockItem(tx, branchId, line.stockItemId, need, {
       refType: meta.refType || "ORDER",
       refId: meta.refId,
       note: meta.note,
       createdBy: meta.createdBy,
       allowExplode: true,
+    });
+  }
+  return roundRp(cost);
+}
+
+/** Mengembalikan stok menu ke cabang saat refund/void, mengembalikan nilai HPP bahan. */
+export async function restockMenuItem(
+  tx: Tx,
+  branchId: string,
+  menuItemId: string,
+  qty: number,
+  meta: { refType?: string; refId?: string; note?: string; createdBy?: string | null }
+) {
+  const bom = await getBomForProduct(tx, "MENU", menuItemId);
+  if (!bom || qty <= 0) return 0;
+  let cost = 0;
+  const times = qty / bom.outputQty;
+  for (const line of bom.lines) {
+    const back = (line.qty / Math.max(0.0001, line.yieldFactor || 1)) * times;
+    const res = await moveStock(tx, {
+      itemId: line.stockItemId,
+      branchId,
+      qty: back,
+      type: "RETURN",
+      refType: meta.refType || "REFUND",
+      refId: meta.refId,
+      note: meta.note || "Stok kembali dari refund",
+      createdBy: meta.createdBy,
+    });
+    cost += res.cost;
+  }
+  return roundRp(cost);
+}
+
+/** Mengembalikan stok untuk satu baris pesanan (menu utama + isi paket). */
+export async function restockOrderItem(
+  tx: Tx,
+  branchId: string,
+  input: { menuItemId: string; qty: number; packageOptionIds?: string[] },
+  meta: { refId?: string; createdBy?: string | null }
+) {
+  let cost = await restockMenuItem(tx, branchId, input.menuItemId, input.qty, {
+    refType: "REFUND",
+    refId: meta.refId,
+    createdBy: meta.createdBy,
+  });
+  for (const optionId of input.packageOptionIds || []) {
+    cost += await restockMenuItem(tx, branchId, optionId, input.qty, {
+      refType: "REFUND",
+      refId: meta.refId,
+      createdBy: meta.createdBy,
     });
   }
   return roundRp(cost);
@@ -176,7 +229,8 @@ export async function runProduction(
   const outQty = bom.outputQty * opts.qty;
   let materialCost = 0;
   for (const line of bom.lines) {
-    materialCost += await consumeStockItem(tx, opts.branchId, line.stockItemId, line.qty * opts.qty, {
+    const need = (line.qty / Math.max(0.0001, line.yieldFactor || 1)) * opts.qty;
+    materialCost += await consumeStockItem(tx, opts.branchId, line.stockItemId, need, {
       refType: "PRODUCTION",
       refId: opts.refId,
       note: opts.note || `Produksi ${bom.name}`,

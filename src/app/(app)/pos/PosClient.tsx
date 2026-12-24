@@ -34,7 +34,12 @@ import {
   UsersThree,
 } from "@phosphor-icons/react";
 import { formatIDR, formatDate, formatTime, PAYMENT_METHODS } from "@/lib/money";
+import { buildReceiptEscPos } from "@/lib/escpos";
+import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter } from "@/lib/escpos-web";
 import { Badge, badgeTone } from "@/components/ui";
+
+const GW_METHODS = ["QRIS", "VA", "GOPAY", "SHOPEEPAY"];
+const isGatewayMethod = (enabled: boolean, method: string) => enabled && GW_METHODS.includes(method);
 
 type MenuOption = { menuItemId: string; name: string; extraPrice: number };
 type PackageGroupData = { id: string; name: string; minSelect: number; maxSelect: number; options: MenuOption[] };
@@ -115,6 +120,7 @@ type GatewayPayment = {
   provider: string | null;
   transactionId: string | null;
   qrUrl: string | null;
+  deeplinkUrl?: string | null;
   vaNumber: string | null;
   bank: string | null;
   expiryTime: string | null;
@@ -130,6 +136,7 @@ type Modal =
   | { type: "shift-close" }
   | { type: "shifts" }
   | { type: "split"; order: OpenOrder }
+  | { type: "refund" }
   | { type: "link" };
 
 const MENU_ICONS: Record<string, React.ComponentType<{ size?: number; weight?: "light"; className?: string }>> = {
@@ -181,6 +188,7 @@ export default function PosClient({
   closedShifts,
   openOrders,
   gateway,
+  recentPaidOrders,
 }: {
   branch: { id: string; name: string; code: string; taxRate: number; serviceRate: number };
   user: { id: string; name: string; role: string };
@@ -193,6 +201,7 @@ export default function PosClient({
   closedShifts: ClosedShift[];
   openOrders: OpenOrder[];
   gateway: GatewayInfo;
+  recentPaidOrders: { id: string; orderNo: string; total: number; paidAt: string | null }[];
 }) {
   const router = useRouter();
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -506,7 +515,7 @@ export default function PosClient({
 
   async function confirmPayment(payments: PaymentRow[], meta: { bank?: string }): Promise<{ ok: boolean; error?: string }> {
     if (modal.type !== "pay") return { ok: false, error: "Pembayaran tidak dikenal" };
-    const gwRows = payments.filter((p) => gateway.enabled && (p.method === "QRIS" || p.method === "VA"));
+    const gwRows = payments.filter((p) => isGatewayMethod(gateway.enabled, p.method));
     if (gwRows.length > 0) {
       const targetTotal = modal.target.kind === "cart" ? totals.total : modal.target.order.total;
       if (payments.length !== 1 || payments[0].amount + 0.5 < targetTotal) {
@@ -559,6 +568,22 @@ export default function PosClient({
           )}
           <button onClick={() => setModal({ type: "shifts" })} className="btn btn-ghost btn-sm">
             <ClockCounterClockwise size={15} weight="light" /> Riwayat shift
+          </button>
+          <button
+            onClick={async () => {
+              try {
+                const name = await pairUsbPrinter();
+                notify("ok", `Printer ${name} siap dipakai`);
+              } catch (e) {
+                notify("err", printerErrorMessage(e));
+              }
+            }}
+            className="btn btn-ghost btn-sm"
+          >
+            <Printer size={15} weight="light" /> Hubungkan printer
+          </button>
+          <button onClick={() => setModal({ type: "refund" })} className="btn btn-ghost btn-sm">
+            <Receipt size={15} weight="light" /> Refund
           </button>
           {shift ? (
             <button onClick={() => setModal({ type: "shift-close" })} className="btn btn-soft btn-sm">
@@ -971,6 +996,18 @@ export default function PosClient({
         />
       )}
       {modal.type === "shifts" && <ShiftHistoryModal shifts={closedShifts} branchName={branch.name} onClose={() => setModal({ type: "none" })} />}
+      {modal.type === "refund" && (
+        <RefundModal
+          orders={recentPaidOrders}
+          onClose={() => setModal({ type: "none" })}
+          onDone={(msg) => {
+            setModal({ type: "none" });
+            notify("ok", msg);
+            router.refresh();
+          }}
+          onError={(msg) => notify("err", msg)}
+        />
+      )}
       {modal.type === "split" && (
         <SplitModal
           order={modal.order}
@@ -1208,7 +1245,7 @@ function PaymentModal({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const gatewayMethod = gateway.enabled && (method === "QRIS" || method === "VA");
+  const gatewayMethod = isGatewayMethod(gateway.enabled, method);
   const paid = rows.reduce((s, r) => s + r.amount, 0);
   const remaining = Math.max(0, total - paid);
   const current = Number(amount) || 0;
@@ -1217,7 +1254,7 @@ function PaymentModal({
   function pickMethod(code: string) {
     setMethod(code);
     setError(null);
-    if (gateway.enabled && (code === "QRIS" || code === "VA")) {
+    if (isGatewayMethod(gateway.enabled, code)) {
       setRows([]);
       setAmount(String(total));
     }
@@ -1232,7 +1269,7 @@ function PaymentModal({
 
   async function submit() {
     if (gatewayMethod && rows.length > 0) {
-      setError("QRIS/VA lewat gateway harus melunasi seluruh tagihan tanpa split bayar");
+      setError("Pembayaran gateway harus melunasi seluruh tagihan tanpa split bayar");
       return;
     }
     let payments = rows;
@@ -1289,7 +1326,9 @@ function PaymentModal({
           <p>
             {method === "QRIS"
               ? "Kode QR dibuat di Midtrans. Status lunas masuk otomatis lewat webhook atau tombol cek status."
-              : "Nomor virtual account dibuat di Midtrans. Status lunas masuk otomatis lewat webhook atau tombol cek status."}
+              : method === "VA"
+                ? "Nomor virtual account dibuat di Midtrans. Status lunas masuk otomatis lewat webhook atau tombol cek status."
+                : "Pembayaran dompet digital dibuat di Midtrans (QR atau tautan aplikasi). Status lunas masuk otomatis lewat webhook atau tombol cek status."}
           </p>
           {method === "VA" && (
             <label className="block">
@@ -1439,7 +1478,13 @@ function GatewayModal({ payment, onClose, onPaid }: { payment: GatewayPayment; o
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
           <h3 className="display text-xl font-semibold">
-            {pending ? (cur.method === "QRIS" ? "Scan QRIS untuk membayar" : "Transfer ke virtual account") : "Pembayaran belum selesai"}
+            {pending
+              ? cur.method === "QRIS"
+                ? "Scan QRIS untuk membayar"
+                : cur.method === "VA"
+                  ? "Transfer ke virtual account"
+                  : `Bayar dengan ${cur.method === "GOPAY" ? "GoPay" : "ShopeePay"}`
+              : "Pembayaran belum selesai"}
           </h3>
           <p className="mt-1 text-xs text-ink/50">
             {cur.orderNo} · {formatIDR(cur.amount)}
@@ -1471,6 +1516,22 @@ function GatewayModal({ payment, onClose, onPaid }: { payment: GatewayPayment; o
             </a>
           )}
           <p className="mt-2 text-[11px] text-ink/55">Minta pelanggan scan dengan aplikasi pembayaran yang mendukung QRIS.</p>
+        </div>
+      )}
+
+      {pending && (cur.method === "GOPAY" || cur.method === "SHOPEEPAY") && (
+        <div className="rounded-2xl bg-violet-soft/50 p-4 text-center">
+          {cur.qrUrl && !imgError ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={cur.qrUrl} alt={`QR ${cur.method} untuk ${cur.orderNo}`} className="mx-auto h-52 w-52 rounded-2xl bg-white object-contain p-2" onError={() => setImgError(true)} />
+          ) : null}
+          {cur.deeplinkUrl ? (
+            <a href={cur.deeplinkUrl} target="_blank" rel="noreferrer" className="btn btn-sun btn-sm mt-2">
+              Buka aplikasi {cur.method === "GOPAY" ? "GoPay" : "ShopeePay"}
+            </a>
+          ) : (
+            <p className="text-[11px] text-ink/55">Minta pelanggan scan QR atau buka aplikasi dompet digital dari ponselnya.</p>
+          )}
         </div>
       )}
 
@@ -1537,6 +1598,37 @@ function GatewayModal({ payment, onClose, onPaid }: { payment: GatewayPayment; o
 }
 
 function ReceiptModal({ order, branchName, onClose }: { order: ReceiptOrder; branchName: string; onClose: () => void }) {
+  const [thermalMsg, setThermalMsg] = useState<string | null>(null);
+  const [thermalBusy, setThermalBusy] = useState(false);
+
+  async function printThermal() {
+    setThermalBusy(true);
+    setThermalMsg(null);
+    try {
+      if (!hasUsbPrinter()) await pairUsbPrinter();
+      const bytes = buildReceiptEscPos({
+        branchName,
+        orderNo: order.orderNo,
+        dateText: formatDate(order.createdAt, true),
+        channelText: order.table?.name || order.tableName || order.channel,
+        items: order.items.map((i) => ({ name: i.name, qty: i.qty, lineTotal: i.lineTotal })),
+        subtotal: order.subtotal,
+        discountTotal: order.discountTotal,
+        serviceCharge: order.serviceCharge,
+        tax: order.tax,
+        total: order.total,
+        payments: order.payments.map((p) => ({ label: PAYMENT_METHODS.find((m) => m.code === p.method)?.label || p.method, amount: p.amount })),
+        change: order.change,
+      });
+      await sendEscPos(bytes);
+      setThermalMsg("Struk terkirim ke printer");
+    } catch (e) {
+      setThermalMsg(printerErrorMessage(e));
+    } finally {
+      setThermalBusy(false);
+    }
+  }
+
   function print() {
     const rows = order.items
       .map((i) => `<tr><td>${i.qty}× ${i.name}</td><td class="r">${formatIDR(i.lineTotal)}</td></tr>`)
@@ -1622,13 +1714,112 @@ function ReceiptModal({ order, branchName, onClose }: { order: ReceiptOrder; bra
           )}
         </div>
       </div>
-      <div className="mt-4 grid grid-cols-2 gap-2">
+      <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <button onClick={printThermal} disabled={thermalBusy} className="btn btn-soft">
+          <Printer size={15} weight="light" /> {thermalBusy ? "Mengirim…" : "Cetak printer"}
+        </button>
         <button onClick={print} className="btn btn-soft">
           <Printer size={15} weight="light" /> Cetak struk
         </button>
         <button onClick={onClose} className="btn btn-sun">
           Pesanan baru
         </button>
+      </div>
+      {thermalMsg && <p className="mt-2 text-center text-[11px] text-ink/55">{thermalMsg}</p>}
+    </Overlay>
+  );
+}
+
+function RefundModal({
+  orders,
+  onClose,
+  onDone,
+  onError,
+}: {
+  orders: { id: string; orderNo: string; total: number; paidAt: string | null }[];
+  onClose: () => void;
+  onDone: (msg: string) => void;
+  onError: (msg: string) => void;
+}) {
+  const [orderId, setOrderId] = useState(orders[0]?.id || "");
+  const [reason, setReason] = useState("");
+  const [method, setMethod] = useState("CASH");
+  const [restock, setRestock] = useState(true);
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const selected = orders.find((o) => o.id === orderId);
+
+  async function submit() {
+    if (!orderId) return setError("Pilih pesanan yang akan di-refund");
+    if (!reason.trim()) return setError("Alasan refund wajib diisi");
+    if (!/^\d{4}$/.test(pin)) return setError("PIN manajer wajib diisi (4 digit)");
+    setBusy(true);
+    setError(null);
+    const res = await fetch(`/api/orders/${orderId}/refund`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason, method, restock, managerPin: pin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setError(data.error || "Refund gagal");
+      return;
+    }
+    onDone(`Refund ${selected?.orderNo || ""} berhasil · jurnal ${data.journalNo || "-"}`);
+  }
+
+  return (
+    <Overlay onClose={onClose}>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div>
+          <h3 className="display text-xl font-semibold">Refund / void pesanan</h3>
+          <p className="mt-1 text-xs text-ink/50">Refund penuh dengan persetujuan PIN manajer. Jurnal balik dan stok kembali dibuat otomatis.</p>
+        </div>
+        <button aria-label="Tutup" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-soft text-violet">
+          <X size={15} weight="bold" />
+        </button>
+      </div>
+      <div className="space-y-3">
+        <label className="block">
+          <span className="field-label">Pesanan lunas</span>
+          <select className="select !py-2 !text-xs" value={orderId} onChange={(e) => setOrderId(e.target.value)}>
+            {orders.length === 0 && <option value="">Belum ada pesanan lunas</option>}
+            {orders.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.orderNo} · {formatIDR(o.total)}{o.paidAt ? ` · ${formatDate(o.paidAt, true)}` : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block">
+          <span className="field-label">Alasan</span>
+          <input className="input !py-2 !text-xs" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Contoh: salah input / komplain pelanggan" />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label>
+            <span className="field-label">Dana dikembalikan via</span>
+            <select className="select !py-2 !text-xs" value={method} onChange={(e) => setMethod(e.target.value)}>
+              <option value="CASH">Tunai</option>
+              <option value="TRANSFER">Transfer bank</option>
+            </select>
+          </label>
+          <label>
+            <span className="field-label">PIN manajer</span>
+            <input className="input num !py-2 !text-xs" type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="4 digit" />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 text-xs text-ink/70">
+          <input type="checkbox" className="h-4 w-4 accent-[#342c76]" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
+          Kembalikan stok bahan ke cabang
+        </label>
+        {selected && <p className="rounded-2xl bg-violet-soft/50 px-3 py-2 text-[11px] text-ink/60">Total refund: <span className="num font-semibold text-violet">{formatIDR(selected.total)}</span></p>}
+        {error && <p role="alert" className="rounded-xl bg-[#fbeceb] px-3 py-2 text-xs font-medium text-coral">{error}</p>}
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={onClose} className="btn btn-soft">Batal</button>
+          <button onClick={submit} disabled={busy || orders.length === 0} className="btn btn-sun">{busy ? "Memproses…" : "Refund pesanan"}</button>
+        </div>
       </div>
     </Overlay>
   );

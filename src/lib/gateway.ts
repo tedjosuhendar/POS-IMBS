@@ -5,6 +5,8 @@ import {
   getGatewayConfig,
   chargeQris,
   chargeVa,
+  chargeEwallet,
+  EWALLET_METHODS,
   getTransactionStatus,
   cancelTransaction,
   mapTransactionState,
@@ -25,6 +27,7 @@ export type GatewayPaymentView = {
   provider: string | null;
   transactionId: string | null;
   qrUrl: string | null;
+  deeplinkUrl: string | null;
   vaNumber: string | null;
   bank: string | null;
   expiryTime: string | null;
@@ -41,6 +44,7 @@ export function paymentView(p: PaymentRow, orderNo: string): GatewayPaymentView 
     provider: p.provider,
     transactionId: p.transactionId,
     qrUrl: p.qrUrl,
+    deeplinkUrl: p.deeplinkUrl,
     vaNumber: p.vaNumber,
     bank: p.bank,
     expiryTime: p.expiryTime ? p.expiryTime.toISOString() : null,
@@ -84,7 +88,8 @@ export async function startGatewayCharge(input: { orderId: string; method: Gatew
   const cfg = getGatewayConfig();
   if (!cfg.enabled) throw new Error("Gateway pembayaran belum aktif; gunakan mode simulasi");
   const method = input.method;
-  if (method !== "QRIS" && method !== "VA") throw new Error("Metode gateway tidak dikenal");
+  const isEwallet = EWALLET_METHODS.some((m) => m.code === method);
+  if (method !== "QRIS" && method !== "VA" && !isEwallet) throw new Error("Metode gateway tidak dikenal");
   const bank = method === "VA" ? (input.bank || "").toLowerCase() : "";
   if (method === "VA" && !cfg.banks.includes(bank)) throw new Error("Bank virtual account tidak didukung");
 
@@ -107,7 +112,7 @@ export async function startGatewayCharge(input: { orderId: string; method: Gatew
           p.status === "PENDING" &&
           p.provider === "MIDTRANS" &&
           p.method === method &&
-          (method === "QRIS" ? !!p.qrUrl : !!p.vaNumber) &&
+          (method === "QRIS" ? !!p.qrUrl : method === "VA" ? !!p.vaNumber : !!(p.deeplinkUrl || p.qrUrl)) &&
           (!p.expiryTime || p.expiryTime.getTime() > now + 15_000) &&
           (method !== "VA" || p.bank === bank)
       );
@@ -154,24 +159,32 @@ export async function startGatewayCharge(input: { orderId: string; method: Gatew
   const order = prep.order;
   void cancelProviderAttempts(prep.staleIds);
 
-  const charged =
-    method === "QRIS"
-      ? await chargeQris(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, customerName: order.customerName })
-      : await chargeVa(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, bank, customerName: order.customerName });
+  const charged = method === "QRIS"
+    ? await chargeQris(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, customerName: order.customerName })
+    : method === "VA"
+      ? await chargeVa(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, bank, customerName: order.customerName })
+      : await chargeEwallet(cfg, {
+          orderId: payment.merchantOrderId!,
+          amount: payment.amount,
+          channel: method === "GOPAY" ? "gopay" : "shopeepay",
+          customerName: order.customerName,
+        });
 
   if (!charged.ok) {
     await prisma.payment.update({ where: { id: payment.id }, data: { status: "FAILED", lastSyncedAt: new Date() } });
     throw new Error(charged.error || "Gagal membuat pembayaran di gateway");
   }
 
-  const durationMin = method === "QRIS" ? 15 : 60;
+  const durationMin = method === "VA" ? 60 : 15;
+  const chargedExtra = charged as { qrUrl?: string | null; deeplinkUrl?: string | null; vaNumber?: string | null; bank?: string | null };
   const updated = await prisma.payment.update({
     where: { id: payment.id },
     data: {
       transactionId: charged.transactionId,
-      qrUrl: method === "QRIS" && "qrUrl" in charged ? charged.qrUrl : null,
-      vaNumber: method === "VA" && "vaNumber" in charged ? charged.vaNumber : (method === "VA" ? payment.vaNumber : null),
-      bank: method === "VA" && "bank" in charged ? charged.bank : payment.bank,
+      qrUrl: method === "VA" ? null : (chargedExtra.qrUrl ?? null),
+      deeplinkUrl: isEwallet ? (chargedExtra.deeplinkUrl ?? null) : null,
+      vaNumber: method === "VA" ? (chargedExtra.vaNumber ?? payment.vaNumber) : null,
+      bank: method === "VA" ? (chargedExtra.bank ?? payment.bank) : payment.bank,
       expiryTime: charged.expiryTime || new Date(Date.now() + durationMin * 60_000),
       lastSyncedAt: new Date(),
     },

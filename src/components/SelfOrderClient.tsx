@@ -40,11 +40,13 @@ export default function SelfOrderClient({
   branch,
   table,
   catalog,
+  gateway,
 }: {
   mode: "QR" | "KIOSK";
   branch: { id: string; name: string; taxRate: number; serviceRate: number };
   table: { id: string; name: string } | null;
   catalog: Category[];
+  gateway?: { enabled: boolean; mode: string; banks: string[] };
 }) {
   const [cart, setCart] = useState<Line[]>([]);
   const [categoryId, setCategoryId] = useState("ALL");
@@ -54,7 +56,58 @@ export default function SelfOrderClient({
   const [packSel, setPackSel] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ orderNo: string; total: number } | null>(null);
+  const [done, setDone] = useState<{ id: string; orderNo: string; total: number; payToken: string } | null>(null);
+  const [payMethod, setPayMethod] = useState("QRIS");
+  const [payBank, setPayBank] = useState(gateway?.banks?.[0] || "bca");
+  const [paying, setPaying] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  const [paidNow, setPaidNow] = useState(false);
+  const [payment, setPayment] = useState<{ id: string; method: string; status: string; qrUrl: string | null; deeplinkUrl?: string | null; vaNumber: string | null; bank: string | null } | null>(null);
+
+  async function startSelfPay() {
+    if (!done) return;
+    setPaying(true);
+    setPayError(null);
+    try {
+      const res = await fetch(`/api/public/orders/${done.id}/pay`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: done.payToken, method: payMethod, bank: payMethod === "VA" ? payBank : undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPayError(data.error || "Gagal membuat pembayaran");
+        return;
+      }
+      if (data.paid) {
+        setPaidNow(true);
+        return;
+      }
+      setPayment(data.payment as typeof payment);
+    } catch {
+      setPayError("Tidak dapat terhubung ke server. Coba lagi.");
+    } finally {
+      setPaying(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!done || paidNow || !payment) return;
+    const orderId = done.id;
+    const token = done.payToken;
+    const check = async () => {
+      try {
+        const res = await fetch(`/api/public/orders/${orderId}/status?token=${encodeURIComponent(token)}`, { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.paid) setPaidNow(true);
+        else if (res.ok && data.payment) setPayment(data.payment);
+      } catch {
+        /* coba lagi di interval berikutnya */
+      }
+    };
+    const t = setInterval(() => void check(), 3000);
+    return () => clearInterval(t);
+  }, [done, paidNow, payment]);
 
   // Saran AI upselling sederhana berbasis kategori keranjang
   const suggestion = useMemo<Item | null>(() => {
@@ -127,7 +180,10 @@ export default function SelfOrderClient({
         setError(data.error || "Pesanan gagal dikirim");
         return;
       }
-      setDone({ orderNo: data.order.orderNo, total: data.order.total });
+      setPayment(null);
+      setPaidNow(false);
+      setPayError(null);
+      setDone({ id: data.order.id, orderNo: data.order.orderNo, total: data.order.total, payToken: data.order.payToken });
       setCart([]);
     } catch {
       setError("Tidak dapat terhubung ke server. Coba lagi.");
@@ -137,20 +193,80 @@ export default function SelfOrderClient({
   }
 
   if (done) {
+    const methods = gateway?.enabled ? ["QRIS", "VA", "GOPAY", "SHOPEEPAY"] : ["QRIS", "VA"];
     return (
       <main className="grid min-h-dvh place-items-center bg-[linear-gradient(160deg,#241d5a_0%,#342c76_55%,#342c75_100%)] px-5 py-10 text-white">
-        <div className="sheet-in w-full max-w-md rounded-[32px] bg-white p-8 text-center text-ink shadow-[0_40px_80px_-30px_rgba(0,0,0,0.5)]">
+        <div className="sheet-in w-full max-w-md rounded-[32px] bg-white p-6 text-center text-ink shadow-[0_40px_80px_-30px_rgba(0,0,0,0.5)] sm:p-8">
           <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-[#e2f2eb] text-mint">
             <CheckCircle size={30} weight="light" />
           </span>
-          <h1 className="display mt-4 text-2xl font-semibold">{mode === "QR" ? "Pesanan terkirim ke dapur" : "Pesanan tercatat"}</h1>
+          <h1 className="display mt-4 text-2xl font-semibold">
+            {paidNow ? "Pembayaran berhasil" : mode === "QR" ? "Pesanan terkirim ke dapur" : "Pesanan tercatat"}
+          </h1>
           <p className="mt-2 text-sm text-ink/55">
             Nomor pesanan <span className="font-semibold text-violet">{done.orderNo}</span> · total <span className="num font-semibold">{formatIDR(done.total)}</span>
           </p>
-          <p className="mt-4 rounded-2xl bg-violet-soft/60 px-4 py-3 text-xs leading-relaxed text-ink/65">
-            {mode === "QR" ? "Silakan bayar di kasir atau langsung ke pramusaji. Tunjukkan nomor pesanan ini." : "Silakan bayar di kasir dengan menyebutkan nomor pesanan."}
-          </p>
-          <button onClick={() => setDone(null)} className="btn btn-sun mt-6 w-full">
+
+          {paidNow ? (
+            <p className="mt-4 rounded-2xl bg-[#e2f2eb] px-4 py-3 text-xs leading-relaxed text-mint">Pembayaran diterima. Tunjukkan nomor pesanan ini ke kasir atau pramusaji.</p>
+          ) : payment ? (
+            <div className="mt-4 rounded-2xl bg-violet-soft/50 p-4 text-xs text-ink/70">
+              {payment.qrUrl && (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={payment.qrUrl} alt={`QR pembayaran ${done.orderNo}`} className="mx-auto h-56 w-56 rounded-2xl bg-white object-contain p-2" />
+              )}
+              {payment.vaNumber && (
+                <p className="num mt-2 text-lg font-semibold tracking-wide text-violet">{payment.vaNumber}</p>
+              )}
+              {payment.vaNumber && <p className="mt-1 text-[11px] text-ink/55">Transfer tepat {formatIDR(done.total)} ke VA {payment.bank?.toUpperCase() || ""}.</p>}
+              {payment.deeplinkUrl && (
+                <a href={payment.deeplinkUrl} target="_blank" rel="noreferrer" className="btn btn-sun mt-2 w-full">
+                  Buka aplikasi pembayaran
+                </a>
+              )}
+              <p className="mt-3 flex items-center justify-center gap-2 text-[11px] font-semibold text-olive">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-olive" aria-hidden /> Menunggu pembayaran Anda…
+              </p>
+            </div>
+          ) : (
+            <div className="mt-4 space-y-3 text-left">
+              <p className="rounded-2xl bg-violet-soft/60 px-4 py-3 text-xs leading-relaxed text-ink/65">
+                Bayar sekarang tanpa ke kasir, atau bayar di kasir dengan menunjukkan nomor pesanan.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {methods.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => { setPayMethod(m); setPayError(null); }}
+                    className={`rounded-2xl border px-3 py-2.5 text-xs font-semibold transition-colors ${payMethod === m ? "border-violet bg-violet text-white" : "border-violet/15 text-ink/70"}`}
+                  >
+                    {m === "QRIS" ? "QRIS" : m === "VA" ? "Virtual Account" : m === "GOPAY" ? "GoPay" : "ShopeePay"}
+                  </button>
+                ))}
+              </div>
+              {payMethod === "VA" && (
+                <label className="block">
+                  <span className="field-label">Bank virtual account</span>
+                  <select className="select !py-2 !text-xs" value={payBank} onChange={(e) => setPayBank(e.target.value)}>
+                    {(gateway?.banks || ["bca", "bni", "bri", "permata"]).map((b) => (
+                      <option key={b} value={b}>{b.toUpperCase()}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {payError && <p role="alert" className="rounded-xl bg-[#fbeceb] px-3 py-2 text-xs font-medium text-coral">{payError}</p>}
+              <button onClick={startSelfPay} disabled={paying} className="btn btn-sun btn-lg w-full">
+                {paying ? "Menyiapkan pembayaran…" : "Bayar sekarang"}
+              </button>
+              {!gateway?.enabled && <p className="text-center text-[10px] text-ink/45">Mode simulasi: pembayaran langsung dianggap lunas.</p>}
+            </div>
+          )}
+
+          <button
+            onClick={() => { setDone(null); setPayment(null); setPaidNow(false); setPayError(null); }}
+            className="btn btn-ghost mt-4 w-full"
+          >
             Pesan lagi
           </button>
         </div>

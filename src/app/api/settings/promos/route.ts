@@ -1,9 +1,10 @@
 import { prisma } from "@/lib/prisma";
 import { errorResponse, guard, num, ok, str } from "@/lib/api";
 import { roundRp } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 export async function POST(req: Request) {
-  const { error } = await guard("settings");
+  const { user, error } = await guard("settings");
   if (error) return error;
   try {
     const body = await req.json();
@@ -27,6 +28,7 @@ export async function POST(req: Request) {
         isActive: true,
       },
     });
+    await logAudit(prisma, { userId: user.id, userName: user.name, action: "PROMO_CREATE", entity: "Promotion", entityId: promo.id, detail: { name, type, value, branchId: promo.branchId, channel: promo.channel } });
     return ok({ promo });
   } catch (e) {
     return errorResponse(e);
@@ -34,13 +36,14 @@ export async function POST(req: Request) {
 }
 
 export async function PATCH(req: Request) {
-  const { error } = await guard("settings");
+  const { user, error } = await guard("settings");
   if (error) return error;
   try {
     const body = await req.json();
     const id = str(body.id);
     if (!id) throw new Error("ID promo wajib diisi");
     const promo = await prisma.promotion.update({ where: { id }, data: { isActive: !!body.isActive } });
+    await logAudit(prisma, { userId: user.id, userName: user.name, action: "PROMO_UPDATE", entity: "Promotion", entityId: promo.id, detail: { name: promo.name, isActive: promo.isActive } });
     return ok({ promo });
   } catch (e) {
     return errorResponse(e);

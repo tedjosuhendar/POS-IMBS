@@ -20,6 +20,9 @@ export default function AccountingClient({
   totalCredit,
   entries,
   tax,
+  balanceSheet,
+  cashFlow,
+  closings,
 }: {
   branch: { id: string; name: string };
   period: string;
@@ -28,9 +31,15 @@ export default function AccountingClient({
   totalCredit: number;
   entries: EntryRow[];
   tax: { vatOut: number; vatIn: number; dpp: number; vatByDay: [string, { dpp: number; ppn: number }][] };
+  balanceSheet: { assets: number; liabilities: number; equity: number; profit: number; revenue: number; cogs: number; expense: number; balanced: boolean; assetRows: { code: string; name: string; balance: number }[]; liabilityRows: { code: string; name: string; balance: number }[] };
+  cashFlow: { operating: number; investing: number; other: number; net: number };
+  closings: { id: string; period: string; scope: string; closedAt: string; notes: string | null }[];
 }) {
   const router = useRouter();
-  const [tab, setTab] = useState<"coa" | "journal" | "tax">("coa");
+  const [tab, setTab] = useState<"coa" | "journal" | "tax" | "reports" | "closing">("coa");
+  const [closePeriod, setClosePeriod] = useState(period);
+  const [closeNotes, setCloseNotes] = useState("");
+  const [closingBusy, setClosingBusy] = useState(false);
   const [memo, setMemo] = useState("");
   const [lines, setLines] = useState<{ code: string; debit: string; credit: string }[]>([
     { code: "", debit: "", credit: "" },
@@ -46,6 +55,23 @@ export default function AccountingClient({
   function notify(kind: "ok" | "err", msg: string) {
     setToast({ kind, msg });
     setTimeout(() => setToast(null), 4200);
+  }
+
+  async function closePeriodSubmit() {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(closePeriod)) return notify("err", "Periode harus YYYY-MM");
+    if (!window.confirm(`Tutup buku periode ${closePeriod} untuk semua cabang? Jurnal pada periode ini tidak bisa diposting lagi.`)) return;
+    setClosingBusy(true);
+    const res = await fetch("/api/accounting/closing", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ period: closePeriod, scope: "ALL", notes: closeNotes }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setClosingBusy(false);
+    if (!res.ok) return notify("err", data.error || "Gagal menutup periode");
+    notify("ok", `Periode ${closePeriod} ditutup`);
+    setCloseNotes("");
+    router.refresh();
   }
 
   async function submitJournal() {
@@ -119,6 +145,8 @@ export default function AccountingClient({
           ["coa", "Chart of Account"],
           ["journal", "Jurnal umum"],
           ["tax", "Pajak & ekspor"],
+          ["reports", "Neraca & arus kas"],
+          ["closing", "Tutup buku"],
         ].map(([key, label]) => (
           <button key={key} onClick={() => setTab(key as typeof tab)} className={`rounded-full px-4 py-2 text-xs font-semibold transition-all duration-500 ${tab === key ? "bg-violet text-white" : "text-ink/55 hover:bg-violet-soft"}`}>
             {label}
@@ -231,6 +259,93 @@ export default function AccountingClient({
                 </div>
               ))}
             </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === "reports" && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <Card className="xl:col-span-7" delay={1}>
+            <SectionTitle aside={<Badge tone={balanceSheet.balanced ? "mint" : "coral"}>{balanceSheet.balanced ? "Seimbang" : "Selisih"}</Badge>}>Neraca & laba rugi ({branch.name})</SectionTitle>
+            <div className="thin-scroll -mx-2 overflow-x-auto px-2">
+              <table className="table">
+                <thead>
+                  <tr><th>Pos</th><th className="text-right">Nilai</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td className="font-semibold">Pendapatan</td><td className="num text-right">{formatIDR(balanceSheet.revenue)}</td></tr>
+                  <tr><td>Harga pokok penjualan</td><td className="num text-right">−{formatIDR(balanceSheet.cogs)}</td></tr>
+                  <tr><td>Beban operasional & lainnya</td><td className="num text-right">−{formatIDR(balanceSheet.expense)}</td></tr>
+                  <tr><td className="font-semibold">Laba bersih berjalan</td><td className="num text-right font-semibold">{formatIDR(balanceSheet.profit)}</td></tr>
+                  <tr><td className="pt-4 font-semibold">Aset</td><td className="num pt-4 text-right font-semibold">{formatIDR(balanceSheet.assets)}</td></tr>
+                  {balanceSheet.assetRows.map((r) => (
+                    <tr key={r.code}><td className="pl-4 text-ink/60">{r.code} · {r.name}</td><td className="num text-right text-ink/60">{formatIDR(r.balance)}</td></tr>
+                  ))}
+                  <tr><td className="font-semibold">Liabilitas</td><td className="num text-right font-semibold">{formatIDR(balanceSheet.liabilities)}</td></tr>
+                  {balanceSheet.liabilityRows.map((r) => (
+                    <tr key={r.code}><td className="pl-4 text-ink/60">{r.code} · {r.name}</td><td className="num text-right text-ink/60">{formatIDR(r.balance)}</td></tr>
+                  ))}
+                  <tr><td className="font-semibold">Ekuitas (termasuk laba berjalan)</td><td className="num text-right font-semibold">{formatIDR(balanceSheet.equity)}</td></tr>
+                  <tr><td className="font-semibold">Total liabilitas + ekuitas</td><td className="num text-right font-semibold">{formatIDR(balanceSheet.liabilities + balanceSheet.equity)}</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </Card>
+          <Card className="xl:col-span-5" delay={2}>
+            <SectionTitle>Arus kas (mutasi kas & bank)</SectionTitle>
+            <div className="space-y-3 text-sm">
+              <div className="flex justify-between"><span className="text-ink/60">Operasi</span><span className="num font-semibold">{formatIDR(cashFlow.operating)}</span></div>
+              <div className="flex justify-between"><span className="text-ink/60">Investasi (aset tetap)</span><span className="num font-semibold">{formatIDR(cashFlow.investing)}</span></div>
+              <div className="flex justify-between"><span className="text-ink/60">Lainnya (jurnal manual)</span><span className="num font-semibold">{formatIDR(cashFlow.other)}</span></div>
+              <div className="flex justify-between border-t border-violet/10 pt-3"><span className="font-semibold">Arus kas bersih</span><span className="num font-semibold text-violet">{formatIDR(cashFlow.net)}</span></div>
+            </div>
+            <p className="mt-4 text-[11px] leading-relaxed text-ink/45">Dihitung dari semua jurnal cabang pada akun Kas (1001) dan Bank (1002). Saldo awal tidak tercatat karena pembukuan dimulai dari jurnal sistem.</p>
+          </Card>
+        </div>
+      )}
+
+      {tab === "closing" && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <Card className="xl:col-span-4">
+            <SectionTitle>Tutup periode buku</SectionTitle>
+            <div className="space-y-3">
+              <label className="block">
+                <span className="field-label">Periode (YYYY-MM, WIB)</span>
+                <input className="input num" value={closePeriod} onChange={(e) => setClosePeriod(e.target.value)} placeholder="2026-12" />
+              </label>
+              <label className="block">
+                <span className="field-label">Catatan</span>
+                <input className="input" value={closeNotes} onChange={(e) => setCloseNotes(e.target.value)} placeholder="Stok opname & rekonsiliasi selesai" />
+              </label>
+              <button onClick={closePeriodSubmit} disabled={closingBusy} className="btn btn-sun w-full">
+                {closingBusy ? "Menutup…" : "Tutup buku (semua cabang)"}
+              </button>
+              <p className="text-[11px] leading-relaxed text-ink/45">Setelah periode ditutup, jurnal otomatis maupun manual bertanggal di periode tersebut ditolak. Tutup buku dilakukan setelah rekonsiliasi dan laporan diperiksa.</p>
+            </div>
+          </Card>
+          <Card className="xl:col-span-8" delay={1} coreClassName="p-5">
+            <SectionTitle>Periode yang sudah ditutup</SectionTitle>
+            {closings.length === 0 ? (
+              <EmptyState title="Belum ada periode ditutup" description="Periode yang ditutup akan terkunci dari posting jurnal baru." />
+            ) : (
+              <div className="thin-scroll -mx-2 overflow-x-auto px-2">
+                <table className="table">
+                  <thead>
+                    <tr><th>Periode</th><th>Cakupan</th><th>Ditutup</th><th>Catatan</th></tr>
+                  </thead>
+                  <tbody>
+                    {closings.map((c) => (
+                      <tr key={c.id}>
+                        <td className="num font-semibold">{c.period}</td>
+                        <td>{c.scope}</td>
+                        <td className="num text-ink/55">{formatDate(c.closedAt, true)}</td>
+                        <td className="text-ink/55">{c.notes || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
         </div>
       )}

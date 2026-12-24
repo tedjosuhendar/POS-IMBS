@@ -1,9 +1,17 @@
 import { Prisma } from "@prisma/client";
 import { pickNo, roundRp } from "./money";
+import { periodKey } from "./time";
 
 type Tx = Prisma.TransactionClient;
 
 export type JournalLineInput = { code: string; debit?: number; credit?: number; memo?: string };
+
+/** True bila periode (WIB) sudah ditutup untuk semua cabang atau untuk cabang tersebut. */
+export async function isPeriodClosed(tx: Tx | Prisma.DefaultPrismaClient, branchId: string, date: Date) {
+  const period = periodKey(date);
+  const closed = await tx.periodClosing.findFirst({ where: { period, scope: { in: ["ALL", branchId] } } });
+  return !!closed;
+}
 
 export async function postJournal(
   tx: Tx,
@@ -26,6 +34,10 @@ export async function postJournal(
   if (Math.abs(totalDebit - totalCredit) > 0.01) {
     throw new Error(`Jurnal tidak seimbang (Dr ${totalDebit} vs Cr ${totalCredit})`);
   }
+  const date = opts.date || new Date();
+  if (await isPeriodClosed(tx, opts.branchId, date)) {
+    throw new Error(`Periode ${periodKey(date)} sudah ditutup; jurnal tidak bisa diposting atau diubah`);
+  }
   const codes = [...new Set(lines.map((l) => l.code))];
   const accounts = await tx.account.findMany({ where: { code: { in: codes } } });
   const map = new Map(accounts.map((a) => [a.code, a.id]));
@@ -36,7 +48,7 @@ export async function postJournal(
     data: {
       journalNo: opts.journalNo || pickNo("JV"),
       branchId: opts.branchId,
-      date: opts.date || new Date(),
+      date,
       type: opts.type || "AUTO",
       memo: opts.memo,
       refType: opts.refType,

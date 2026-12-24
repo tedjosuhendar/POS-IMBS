@@ -1,5 +1,8 @@
 /* Uji asap alur inti terhadap server yang berjalan (http://localhost:3000). */
 import { PrismaClient } from "@prisma/client";
+import { createHmac } from "node:crypto";
+import { existsSync } from "node:fs";
+import { dateKey as wibDateKey } from "../src/lib/time";
 
 const prisma = new PrismaClient();
 const BASE = process.env.SMOKE_BASE || "http://localhost:3000";
@@ -271,6 +274,135 @@ async function main() {
   const closeRes = await api("/api/pos/shifts", admin, "POST", { action: "close", branchId: kemang.id, closingCash: 500000, notes: "Smoke" });
   check("tutup shift 200", closeRes.status === 200, JSON.stringify(closeRes.data).slice(0, 200));
   check("selisih 0 (tanpa transaksi tunai)", closeRes.data.summary?.difference === 0, JSON.stringify(closeRes.data.summary));
+
+  console.log("8b. Refund terkontrol (PIN manajer, jurnal balik, stok kembali, audit)");
+  const noPinRefund = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke tanpa PIN" });
+  check("refund tanpa PIN ditolak", noPinRefund.status === 400, `status ${noPinRefund.status}`);
+  const wrongPinRefund = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke PIN salah", managerPin: "9999" });
+  check("refund dengan PIN manajer salah ditolak (403)", wrongPinRefund.status === 403, `status ${wrongPinRefund.status}`);
+  const stockBeforeRefund = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  const refundRes = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke salah input", managerPin: "1111", restock: true, method: "CASH" });
+  check("refund dengan PIN manajer benar 200", refundRes.status === 200 && !!refundRes.data.refund?.refundNo, JSON.stringify(refundRes.data).slice(0, 200));
+  const orderRefunded = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
+  check("pesanan ditandai REFUNDED + CANCELLED", orderRefunded.paymentStatus === "REFUNDED" && orderRefunded.status === "CANCELLED" && orderRefunded.refundTotal === order.total);
+  check("refund tersimpan di tabel Refund", (await prisma.refund.count({ where: { orderId: order.id } })) === 1);
+  const stockAfterRefund = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  check("stok biji kopi kembali 36 gram setelah refund", Math.abs(stockAfterRefund - stockBeforeRefund - 36) < 0.001, `${stockBeforeRefund} → ${stockAfterRefund}`);
+  const refundJournal = await prisma.journalEntry.findFirst({ where: { refType: "REFUND", refId: order.id }, include: { lines: true } });
+  const rDr = (refundJournal?.lines || []).reduce((s, l) => s + l.debit, 0);
+  const rCr = (refundJournal?.lines || []).reduce((s, l) => s + l.credit, 0);
+  check("jurnal balik refund seimbang & memuat pendapatan", !!refundJournal && Math.abs(rDr - rCr) < 0.01 && (refundJournal.lines || []).some((l) => l.debit === order.total - order.tax), `Dr ${rDr} Cr ${rCr}`);
+  check("audit log REFUND tercatat", (await prisma.auditLog.count({ where: { action: "REFUND", entityId: order.id } })) === 1);
+  const doubleRefund = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke ulang", managerPin: "1111" });
+  check("refund kedua ditolak", doubleRefund.status === 400, `status ${doubleRefund.status}`);
+
+  console.log("8c. Bayar sendiri di QR meja / kiosk (token publik)");
+  const selfOrderRes = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke Self Pay",
+    items: [{ menuItemId: menuSnack.id, qty: 1 }],
+  });
+  const selfOrder = selfOrderRes.data.order;
+  check("pesanan publik mengembalikan payToken", selfOrderRes.status === 200 && typeof selfOrder?.payToken === "string" && selfOrder.payToken.length > 20);
+  check("respons publik memuat info gateway", selfOrderRes.data.gateway && selfOrderRes.data.gateway.enabled === false);
+  const badTokenPay = await api(`/api/public/orders/${selfOrder.id}/pay`, "", "POST", { token: "salah", method: "QRIS" });
+  check("bayar mandiri dengan token salah ditolak 401", badTokenPay.status === 401, `status ${badTokenPay.status}`);
+  const selfPay = await api(`/api/public/orders/${selfOrder.id}/pay`, "", "POST", { token: selfOrder.payToken, method: "QRIS" });
+  check("bayar mandiri mode simulasi langsung lunas", selfPay.status === 200 && selfPay.data.paid === true, JSON.stringify(selfPay.data).slice(0, 200));
+  const selfPaid = await prisma.order.findUniqueOrThrow({ where: { id: selfOrder.id } });
+  check("pesanan mandiri PAID + jurnal", selfPaid.paymentStatus === "PAID" && (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: selfOrder.id } })) === 1);
+  const selfStatus = await api(`/api/public/orders/${selfOrder.id}/status?token=${selfOrder.payToken}`, "", "GET");
+  check("status publik dengan token melaporkan lunas", selfStatus.status === 200 && selfStatus.data.paid === true);
+  const selfPayAgain = await api(`/api/public/orders/${selfOrder.id}/pay`, "", "POST", { token: selfOrder.payToken, method: "QRIS" });
+  check("bayar ulang pesanan yang sudah lunas ditolak", selfPayAgain.status === 400, `status ${selfPayAgain.status}`);
+
+  console.log("8d. Webhook kanal delivery (GoFood/GrabFood/ShopeeFood)");
+  const channelSecret = process.env.CHANNEL_WEBHOOK_SECRET || "imbs-channel-dev-secret";
+  const extId = `SMOKE-${Date.now()}`;
+  const channelPayload = { externalOrderId: extId, branchCode: "KMG", customerName: "Tamu GoFood", notes: "Smoke kanal", items: [{ sku: "KP-01", qty: 1 }] };
+  const channelBody = JSON.stringify(channelPayload);
+  const badSigChannel = await fetch(`${BASE}/api/webhooks/channels/GOFOOD`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-channel-signature": "salah" },
+    body: channelBody,
+  });
+  check("webhook kanal dengan signature salah ditolak 401", badSigChannel.status === 401, `status ${badSigChannel.status}`);
+  const goodSig = createHmac("sha256", channelSecret).update(channelBody).digest("hex");
+  const goodChannel = await fetch(`${BASE}/api/webhooks/channels/GOFOOD`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-channel-signature": goodSig },
+    body: channelBody,
+  });
+  const goodChannelData = await goodChannel.json().catch(() => ({}));
+  check("webhook kanal valid membuat pesanan 200", goodChannel.status === 200 && !!goodChannelData.order?.id, JSON.stringify(goodChannelData).slice(0, 200));
+  const channelOrder = await prisma.order.findUnique({ where: { id: goodChannelData.order?.id }, include: { payments: true } });
+  check("pesanan kanal GOFOOD tercatat PAID", channelOrder?.channel === "GOFOOD" && channelOrder.paymentStatus === "PAID" && channelOrder.orderType === "DELIVERY");
+  check("pesanan kanal punya jurnal penjualan", !!channelOrder && (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: channelOrder.id } })) === 1);
+  const dupChannel = await fetch(`${BASE}/api/webhooks/channels/GOFOOD`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-channel-signature": goodSig },
+    body: channelBody,
+  });
+  const dupChannelData = await dupChannel.json().catch(() => ({}));
+  check("webhook kanal ulang idempoten (pesanan sama)", dupChannel.status === 200 && dupChannelData.duplicate === true && dupChannelData.order?.id === goodChannelData.order?.id);
+  const unknownChannel = await fetch(`${BASE}/api/webhooks/channels/TOKOPEDIA`, { method: "POST", body: "{}" });
+  check("kanal tidak dikenal ditolak 404", unknownChannel.status === 404, `status ${unknownChannel.status}`);
+
+  console.log("8e. Zona waktu WIB & tutup periode akuntansi");
+  check("dateKey memakai WIB (18:30 UTC = hari berikutnya)", wibDateKey(new Date("2026-01-01T18:30:00Z")) === "2026-01-02", wibDateKey(new Date("2026-01-01T18:30:00Z")));
+  check("dateKey WIB dini hari (17:30 UTC = hari yang sama)", wibDateKey(new Date("2026-01-01T17:30:00Z")) === "2026-01-02");
+  const finance = await login("keuangan@imbs.id");
+  await prisma.periodClosing.deleteMany({ where: { period: "2020-01" } });
+  const closeOld = await api("/api/accounting/closing", finance, "POST", { period: "2020-01", scope: "ALL", notes: "Smoke" });
+  check("tutup periode 2020-01 200", closeOld.status === 200, JSON.stringify(closeOld.data).slice(0, 200));
+  const dupClose = await api("/api/accounting/closing", finance, "POST", { period: "2020-01", scope: "ALL" });
+  check("tutup periode yang sama dua kali ditolak", dupClose.status === 400, `status ${dupClose.status}`);
+  const lockedJournal = await api("/api/accounting/journals", finance, "POST", {
+    branchId: kemang.id,
+    memo: "Smoke jurnal periode terkunci",
+    date: "2020-01-15T03:00:00.000Z",
+    lines: [{ code: "1001", debit: 1000 }, { code: "4003", credit: 1000 }],
+  });
+  check("jurnal pada periode tertutup ditolak", lockedJournal.status === 400 && String(lockedJournal.data.error || "").includes("ditutup"), JSON.stringify(lockedJournal.data));
+  const openJournal = await api("/api/accounting/journals", finance, "POST", {
+    branchId: kemang.id,
+    memo: "Smoke jurnal periode terbuka",
+    lines: [{ code: "1001", debit: 1000 }, { code: "4003", credit: 1000 }],
+  });
+  check("jurnal manual periode terbuka diterima 200", openJournal.status === 200, JSON.stringify(openJournal.data).slice(0, 200));
+  check("audit log tutup periode & jurnal manual tercatat", (await prisma.auditLog.count({ where: { action: { in: ["PERIOD_CLOSE", "JOURNAL_MANUAL"] } } })) >= 2);
+  await prisma.periodClosing.deleteMany({ where: { period: "2020-01" } });
+
+  console.log("8f. PWA, audit, margin menu, printer & CI");
+  const manifestRes = await fetch(`${BASE}/manifest.webmanifest`);
+  const manifestText = await manifestRes.text();
+  check("manifest PWA tersedia", manifestRes.status === 200 && manifestText.includes("IMBS POS") && manifestText.includes("standalone"));
+  const swRes = await fetch(`${BASE}/sw.js`);
+  check("service worker tersedia", swRes.status === 200 && (await swRes.text()).includes("imbs-pos-shell"));
+  const offlineRes = await fetch(`${BASE}/offline.html`);
+  check("halaman offline tersedia", offlineRes.status === 200);
+  const loginHtml = await (await fetch(`${BASE}/login`)).text();
+  check("halaman login memuat manifest PWA", loginHtml.includes("manifest.webmanifest"));
+  const auditPage = await fetch(`${BASE}/audit`, { headers: { cookie: admin }, redirect: "manual" });
+  const auditHtml = await auditPage.text();
+  check("halaman Jejak Audit untuk Super Admin 200", auditPage.status === 200 && auditHtml.includes("Jejak audit"));
+  const auditKasir = await fetch(`${BASE}/audit`, { headers: { cookie: kasir }, redirect: "manual" });
+  check("kasir ditolak dari halaman Jejak Audit", auditKasir.status === 307 || auditKasir.status === 302, `status ${auditKasir.status}`);
+  const insightsRes = await fetch(`${BASE}/insights`, { headers: { cookie: admin }, redirect: "manual" });
+  const insightsHtml = await insightsRes.text();
+  check("halaman OLIN memuat margin menu dinamis", insightsRes.status === 200 && insightsHtml.includes("Margin menu") && insightsHtml.includes("HPP resep"));
+  const accountingRes = await fetch(`${BASE}/accounting`, { headers: { cookie: finance }, redirect: "manual" });
+  const accountingHtml = await accountingRes.text();
+  check("halaman Akuntansi memuat Neraca & arus kas dan Tutup buku", accountingRes.status === 200 && accountingHtml.includes("Neraca") && accountingHtml.includes("Tutup buku"));
+  const posRes = await fetch(`${BASE}/pos`, { headers: { cookie: kasir }, redirect: "manual" });
+  const posHtml = await posRes.text();
+  check("halaman POS memuat tombol Hubungkan printer & Refund", posRes.status === 200 && posHtml.includes("Hubungkan printer") && posHtml.includes("Refund"));
+  const kdsRes = await fetch(`${BASE}/kds`, { headers: { cookie: admin }, redirect: "manual" });
+  const kdsHtml = await kdsRes.text();
+  check("halaman KDS memuat Cetak tiket & Hubungkan printer", kdsRes.status === 200 && kdsHtml.includes("Cetak tiket") && kdsHtml.includes("Hubungkan printer"));
+  check("workflow CI GitHub Actions ada", existsSync(".github/workflows/ci.yml"));
 
   console.log("9. Halaman utama merespons 200");
   for (const path of ["/dashboard", "/pos", "/kds", "/reservations", "/loyalty", "/insights", "/inventory", "/purchasing", "/production", "/b2b", "/finance", "/accounting", "/assets", "/settings"]) {

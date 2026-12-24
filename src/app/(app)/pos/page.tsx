@@ -4,6 +4,7 @@ import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import { publicGatewayInfo } from "@/lib/midtrans";
+import { todayRangeWib } from "@/lib/time";
 import PosClient from "./PosClient";
 
 export const dynamic = "force-dynamic";
@@ -14,10 +15,9 @@ export default async function PosPage() {
   if (!can(user.role, "pos")) redirect("/dashboard");
   const branch = await getActiveBranch(user);
 
-  const startOfDay = new Date();
-  startOfDay.setHours(0, 0, 0, 0);
+  const { start: startOfDay } = todayRangeWib();
 
-  const [categories, menus, tables, promos, customers, vouchers, shift, closedShifts, openOrders, soldGroups] = await Promise.all([
+  const [categories, menus, tables, promos, customers, vouchers, shift, closedShifts, openOrders, soldGroups, recentPaidOrders] = await Promise.all([
     prisma.category.findMany({ orderBy: { sortOrder: "asc" } }),
     prisma.menuItem.findMany({
       where: { isActive: true },
@@ -50,6 +50,12 @@ export default async function PosPage() {
       by: ["menuItemId"],
       where: { order: { branchId: branch.id, createdAt: { gte: startOfDay }, status: { not: "CANCELLED" } } },
       _sum: { qty: true },
+    }),
+    prisma.order.findMany({
+      where: { branchId: branch.id, paymentStatus: "PAID" },
+      orderBy: [{ paidAt: "desc" }, { createdAt: "desc" }],
+      take: 20,
+      select: { id: true, orderNo: true, total: true, paidAt: true },
     }),
   ]);
 
@@ -108,6 +114,7 @@ export default async function PosPage() {
         salesTotal: s.orders.reduce((a, o) => a + o.total, 0),
       }))}
       gateway={publicGatewayInfo()}
+      recentPaidOrders={recentPaidOrders.map((o) => ({ id: o.id, orderNo: o.orderNo, total: o.total, paidAt: o.paidAt ? o.paidAt.toISOString() : null }))}
       openOrders={openOrders.map((o) => ({
         id: o.id,
         orderNo: o.orderNo,
