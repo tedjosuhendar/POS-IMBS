@@ -1,0 +1,125 @@
+import { redirect } from "next/navigation";
+import { getSession } from "@/lib/auth";
+import { getActiveBranch } from "@/lib/branch";
+import { prisma } from "@/lib/prisma";
+import { can } from "@/lib/access";
+import { publicGatewayInfo } from "@/lib/midtrans";
+import PosClient from "./PosClient";
+
+export const dynamic = "force-dynamic";
+
+export default async function PosPage() {
+  const user = await getSession();
+  if (!user) redirect("/login");
+  if (!can(user.role, "pos")) redirect("/dashboard");
+  const branch = await getActiveBranch(user);
+
+  const startOfDay = new Date();
+  startOfDay.setHours(0, 0, 0, 0);
+
+  const [categories, menus, tables, promos, customers, vouchers, shift, closedShifts, openOrders, soldGroups] = await Promise.all([
+    prisma.category.findMany({ orderBy: { sortOrder: "asc" } }),
+    prisma.menuItem.findMany({
+      where: { isActive: true },
+      include: {
+        branchItems: { where: { branchId: branch.id } },
+        packageGroups: { include: { options: { include: { component: { select: { id: true, name: true } } } } } },
+      },
+      orderBy: { name: "asc" },
+    }),
+    prisma.diningTable.findMany({ where: { branchId: branch.id }, orderBy: { code: "asc" } }),
+    prisma.promotion.findMany({
+      where: { isActive: true, OR: [{ branchId: null }, { branchId: branch.id }] },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.customer.findMany({ orderBy: { name: "asc" }, take: 100 }),
+    prisma.voucher.findMany({ where: { isRedeemed: false }, orderBy: { createdAt: "desc" } }),
+    prisma.shift.findFirst({ where: { branchId: branch.id, userId: user.id, status: "OPEN" }, orderBy: { openedAt: "desc" } }),
+    prisma.shift.findMany({
+      where: { branchId: branch.id, status: "CLOSED" },
+      orderBy: { closedAt: "desc" },
+      take: 6,
+      include: { user: { select: { name: true } }, orders: { where: { paymentStatus: "PAID" }, select: { total: true } } },
+    }),
+    prisma.order.findMany({
+      where: { branchId: branch.id, paymentStatus: "UNPAID", status: { in: ["PENDING", "PREPARING", "READY"] } },
+      orderBy: { createdAt: "desc" },
+      include: { items: true, table: { select: { name: true } } },
+    }),
+    prisma.orderItem.groupBy({
+      by: ["menuItemId"],
+      where: { order: { branchId: branch.id, createdAt: { gte: startOfDay }, status: { not: "CANCELLED" } } },
+      _sum: { qty: true },
+    }),
+  ]);
+
+  const soldToday: Record<string, number> = {};
+  for (const g of soldGroups) if (g.menuItemId) soldToday[g.menuItemId] = g._sum.qty || 0;
+
+  const catalog = categories.map((c) => ({
+    id: c.id,
+    name: c.name,
+    items: menus
+      .filter((m) => m.categoryId === c.id)
+      .map((m) => {
+        const bi = m.branchItems[0];
+        return {
+          id: m.id,
+          name: m.name,
+          description: m.description,
+          categoryId: m.categoryId,
+          price: bi?.price ?? m.price,
+          isPackage: m.isPackage,
+          icon: m.icon,
+          color: m.color,
+          dailyStockLimit: bi?.dailyStockLimit ?? m.dailyStockLimit ?? null,
+          soldToday: soldToday[m.id] || 0,
+          packageGroups: m.packageGroups.map((g) => ({
+            id: g.id,
+            name: g.name,
+            minSelect: g.minSelect,
+            maxSelect: g.maxSelect,
+            options: g.options.map((o) => ({ menuItemId: o.componentId, name: o.component.name, extraPrice: o.extraPrice })),
+          })),
+        };
+      }),
+  }));
+
+  return (
+    <PosClient
+      branch={{ id: branch.id, name: branch.name, code: branch.code, taxRate: branch.taxRate, serviceRate: branch.serviceRate }}
+      user={{ id: user.id, name: user.name, role: user.role }}
+      catalog={catalog}
+      tables={tables.map((t) => ({ id: t.id, code: t.code, name: t.name, capacity: t.capacity, area: t.area, status: t.status, groupCode: t.groupCode }))}
+      promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: p.value, minPurchase: p.minPurchase, channel: p.channel }))}
+      customers={customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, points: c.points, tier: c.tier }))}
+      vouchers={vouchers.map((v) => ({ code: v.code, name: v.name, discountType: v.discountType, value: v.value, customerId: v.customerId }))}
+      shift={shift ? { id: shift.id, openedAt: shift.openedAt.toISOString(), openingCash: shift.openingCash } : null}
+      closedShifts={closedShifts.map((s) => ({
+        id: s.id,
+        closedAt: s.closedAt?.toISOString() || null,
+        openedAt: s.openedAt.toISOString(),
+        user: s.user.name,
+        openingCash: s.openingCash,
+        closingCash: s.closingCash,
+        expectedCash: s.expectedCash,
+        difference: s.difference,
+        orderCount: s.orders.length,
+        salesTotal: s.orders.reduce((a, o) => a + o.total, 0),
+      }))}
+      gateway={publicGatewayInfo()}
+      openOrders={openOrders.map((o) => ({
+        id: o.id,
+        orderNo: o.orderNo,
+        tableId: o.tableId,
+        tableName: o.table?.name || null,
+        customerName: o.customerName,
+        channel: o.channel,
+        status: o.status,
+        total: o.total,
+        createdAt: o.createdAt.toISOString(),
+        items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unitPrice: i.unitPrice, notes: i.notes })),
+      }))}
+    />
+  );
+}

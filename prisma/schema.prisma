@@ -1,0 +1,657 @@
+// IMBS POS — skema pusat multi-cabang.
+// Database: PostgreSQL (lokal, Docker, atau hosting terkelola).
+// Arahkan DATABASE_URL ke Postgres lalu jalankan migrasi (lihat README).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────── Organisasi & Akses ───────────────────────────
+
+model Branch {
+  id         String   @id @default(cuid())
+  code       String   @unique
+  name       String
+  type       String   @default("OUTLET") // OUTLET | CENTRAL_KITCHEN | WAREHOUSE
+  address    String?
+  phone      String?
+  taxRate    Float    @default(11) // PPN %
+  serviceRate Float   @default(5) // service charge %
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+
+  users            User[]
+  tables           DiningTable[]
+  shifts           Shift[]
+  orders           Order[]
+  stockBalances    StockBalance[]
+  stockMovements   StockMovement[]
+  purchases        PurchaseOrder[]
+  goodsReceipts    GoodsReceipt[]
+  productionOrders ProductionOrder[]
+  cashTransactions CashTransaction[]
+  budgets          Budget[]
+  assets           FixedAsset[]
+  reservations     Reservation[]
+  journalEntries   JournalEntry[]
+  transfersOut     StockTransfer[] @relation("TransferFrom")
+  transfersIn      StockTransfer[] @relation("TransferTo")
+  adjustments      StockAdjustment[]
+  materialSales    MaterialSale[]
+  branchMenuItems  BranchMenuItem[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  pin          String // PIN kasir / login cepat
+  passwordHash String
+  role         String // SUPER_ADMIN | ADMIN_POS | KASIR | KITCHEN | GUDANG | FINANCE
+  isActive     Boolean  @default(true)
+  branchId     String?
+  branch       Branch?  @relation(fields: [branchId], references: [id])
+  createdAt    DateTime @default(now())
+
+  orders     Order[]
+  shifts     Shift[]
+  reservations Reservation[]
+}
+
+// ─────────────────────────── Katalog & Menu ───────────────────────────
+
+model Category {
+  id        String     @id @default(cuid())
+  name      String
+  sortOrder Int        @default(0)
+  menuItems MenuItem[]
+}
+
+model MenuItem {
+  id              String   @id @default(cuid())
+  sku             String   @unique
+  name            String
+  description     String?
+  price           Float
+  categoryId      String
+  category        Category @relation(fields: [categoryId], references: [id])
+  isPackage       Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  dailyStockLimit Int? // batas stok menu harian
+  icon            String   @default("utensils") // nama ikon Phosphor
+  color           String   @default("#C4C0DB")
+
+  packageGroups   PackageGroup[]
+  optionComponents PackageOption[] @relation("PackageOptionComponent")
+  branchItems     BranchMenuItem[]
+  orderItems      OrderItem[]
+}
+
+model PackageGroup {
+  id         String         @id @default(cuid())
+  menuItemId String
+  menuItem   MenuItem       @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  name       String
+  minSelect  Int            @default(1)
+  maxSelect  Int            @default(1)
+  options    PackageOption[]
+}
+
+model PackageOption {
+  id            String      @id @default(cuid())
+  groupId       String
+  group         PackageGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  componentId   String
+  component     MenuItem    @relation("PackageOptionComponent", fields: [componentId], references: [id])
+  extraPrice    Float       @default(0)
+}
+
+// Harga & ketersediaan menu per cabang / kanal
+model BranchMenuItem {
+  id              String   @id @default(cuid())
+  branchId        String
+  branch          Branch   @relation(fields: [branchId], references: [id])
+  menuItemId      String
+  menuItem        MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  price           Float? // null = pakai harga dasar
+  isAvailable     Boolean  @default(true)
+  dailyStockLimit Int?
+
+  @@unique([branchId, menuItemId])
+}
+
+model Promotion {
+  id          String   @id @default(cuid())
+  name        String
+  type        String // PERCENT | AMOUNT | FREE_ITEM
+  value       Float    @default(0)
+  minPurchase Float    @default(0)
+  freeItemId  String?
+  branchId    String? // null = semua cabang
+  channel     String? // null = semua kanal
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+}
+
+// ─────────────────────────── Meja, Reservasi, Pelanggan ───────────────────────────
+
+model DiningTable {
+  id         String   @id @default(cuid())
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id])
+  code       String
+  name       String
+  capacity   Int      @default(4)
+  area       String   @default("Indoor")
+  status     String   @default("AVAILABLE") // AVAILABLE | OCCUPIED | RESERVED
+  groupCode  String? // meja yang digabung (link table) berbagi groupCode
+  createdAt  DateTime @default(now())
+
+  orders       Order[]
+  reservations Reservation[]
+
+  @@unique([branchId, code])
+}
+
+model Reservation {
+  id           String   @id @default(cuid())
+  branchId     String
+  branch       Branch   @relation(fields: [branchId], references: [id])
+  tableId      String?
+  table        DiningTable? @relation(fields: [tableId], references: [id])
+  customerName String
+  phone        String
+  pax          Int
+  dateTime     DateTime
+  status       String   @default("BOOKED") // BOOKED | SEATED | CANCELLED | DONE
+  notes        String?
+  userId       String?
+  user         User?    @relation(fields: [userId], references: [id])
+  createdAt    DateTime @default(now())
+}
+
+model Customer {
+  id        String    @id @default(cuid())
+  name      String
+  phone     String    @unique
+  email     String?
+  points    Int       @default(0)
+  tier      String    @default("BRONZE") // BRONZE | SILVER | GOLD | PLATINUM
+  joinedAt  DateTime  @default(now())
+  orders    Order[]
+  vouchers  Voucher[]
+}
+
+model Voucher {
+  id           String    @id @default(cuid())
+  code         String    @unique
+  name         String
+  pointsCost   Int       @default(0)
+  discountType String    @default("AMOUNT") // AMOUNT | PERCENT
+  value        Float
+  customerId   String?
+  customer     Customer? @relation(fields: [customerId], references: [id])
+  isRedeemed   Boolean   @default(false)
+  redeemedAt   DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+// ─────────────────────────── Shift & Transaksi POS ───────────────────────────
+
+model Shift {
+  id           String    @id @default(cuid())
+  branchId     String
+  branch       Branch    @relation(fields: [branchId], references: [id])
+  userId       String
+  user         User      @relation(fields: [userId], references: [id])
+  openingCash  Float     @default(0)
+  closingCash  Float?
+  expectedCash Float?
+  difference   Float?
+  status       String    @default("OPEN") // OPEN | CLOSED
+  openedAt     DateTime  @default(now())
+  closedAt     DateTime?
+  notes        String?
+  orders       Order[]
+}
+
+model Order {
+  id              String    @id @default(cuid())
+  orderNo         String    @unique
+  branchId        String
+  branch          Branch    @relation(fields: [branchId], references: [id])
+  tableId         String?
+  table           DiningTable? @relation(fields: [tableId], references: [id])
+  shiftId         String?
+  shift           Shift?    @relation(fields: [shiftId], references: [id])
+  userId          String?
+  user            User?     @relation(fields: [userId], references: [id])
+  customerId      String?
+  customer        Customer? @relation(fields: [customerId], references: [id])
+  parentOrderId   String? // hasil split bill
+  channel         String    @default("DINE_IN") // DINE_IN | TAKEAWAY | QR | KIOSK | GOFOOD | GRABFOOD | SHOPEEFOOD
+  orderType       String    @default("DINE_IN") // DINE_IN | TAKEAWAY | DELIVERY
+  status          String    @default("PENDING") // PENDING | PREPARING | READY | COMPLETED | CANCELLED
+  paymentStatus   String    @default("UNPAID") // UNPAID | PAID
+  guests          Int?
+  customerName    String?
+  notes           String?
+  subtotal        Float     @default(0)
+  discountTotal   Float     @default(0)
+  serviceCharge   Float     @default(0)
+  tax             Float     @default(0)
+  rounding        Float     @default(0)
+  total           Float     @default(0)
+  paidTotal       Float     @default(0)
+  change          Float     @default(0)
+  cogs            Float     @default(0) // HPP saat pesanan dibuat (dipakai jurnal saat pelunasan)
+  promotionId     String?
+  promotionName   String?
+  fraudFlag       Boolean   @default(false)
+  fraudNote       String?
+  idempotencyKey  String?   @unique
+  createdAt       DateTime  @default(now())
+  paidAt          DateTime?
+
+  items    OrderItem[]
+  payments Payment[]
+}
+
+model OrderItem {
+  id             String    @id @default(cuid())
+  orderId        String
+  order          Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId     String?
+  menuItem       MenuItem? @relation(fields: [menuItemId], references: [id])
+  name           String
+  qty            Int
+  unitPrice      Float
+  lineDiscount   Float     @default(0)
+  lineTotal      Float
+  notes          String?
+  packageOptions String? // JSON: [{ menuItemId, name, price }]
+  isFree         Boolean   @default(false)
+  status         String    @default("PENDING") // PENDING | PREPARING | READY | SERVED
+}
+
+model Payment {
+  id              String    @id @default(cuid())
+  orderId         String
+  order           Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method          String // CASH | QRIS | GOPAY | OVO | DANA | LINK_AJA | SHOPEEPAY | EDC | VA
+  amount          Float
+  reference       String?
+  status          String    @default("SETTLED") // SETTLED | PENDING | FAILED | EXPIRED | CANCELLED | OVERPAID
+  provider        String? // MIDTRANS | SIMULATE
+  merchantOrderId String?   @unique // order_id yang dikirim ke payment gateway
+  transactionId   String? // transaction_id dari payment gateway
+  qrUrl           String? // URL gambar QR QRIS
+  vaNumber        String? // nomor virtual account
+  bank            String? // bank virtual account (bca, bni, bri, permata)
+  expiryTime      DateTime?
+  lastSyncedAt    DateTime?
+  paidAt          DateTime  @default(now())
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
+
+// ─────────────────────────── Persediaan & BOM ───────────────────────────
+
+model StockItem {
+  id        String @id @default(cuid())
+  sku       String @unique
+  name      String
+  unit      String // gram, ml, pcs
+  category  String @default("Bahan Baku")
+  minStock  Float  @default(0)
+  cost      Float  @default(0) // HPP rata-rata per satuan
+  isActive  Boolean @default(true)
+
+  balances  StockBalance[]
+  movements StockMovement[]
+  bomLines  BomLine[]
+  transferItems StockTransferItem[]
+  adjustmentItems StockAdjustmentItem[]
+  poItems   PurchaseOrderItem[]
+  grItems   GoodsReceiptItem[]
+  materialSaleItems MaterialSaleItem[]
+}
+
+model StockBalance {
+  id       String    @id @default(cuid())
+  itemId   String
+  item     StockItem @relation(fields: [itemId], references: [id])
+  branchId String
+  branch   Branch    @relation(fields: [branchId], references: [id])
+  qty      Float     @default(0)
+
+  @@unique([itemId, branchId])
+}
+
+model StockMovement {
+  id         String    @id @default(cuid())
+  itemId     String
+  item       StockItem @relation(fields: [itemId], references: [id])
+  branchId   String
+  branch     Branch    @relation(fields: [branchId], references: [id])
+  qty        Float // negatif = keluar, positif = masuk
+  unitCost   Float     @default(0)
+  type       String // PURCHASE_RECEIPT | TRANSFER_IN | TRANSFER_OUT | PRODUCTION_IN | PRODUCTION_OUT | SALES_CONSUMPTION | ADJUSTMENT | WASTAGE | B2B_SALE | RETURN
+  refType    String?
+  refId      String?
+  note       String?
+  createdAt  DateTime  @default(now())
+  createdBy  String?
+}
+
+// Multi-level Bill of Material: produk bisa berupa menu (MENU) atau bahan setengah jadi (STOCK)
+model Bom {
+  id          String    @id @default(cuid())
+  name        String
+  productType String    @default("MENU") // MENU | STOCK
+  productId   String
+  outputQty   Float     @default(1)
+  notes       String?
+  lines       BomLine[]
+  createdAt   DateTime  @default(now())
+}
+
+model BomLine {
+  id          String    @id @default(cuid())
+  bomId       String
+  bom         Bom       @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  stockItemId String
+  qty         Float
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id])
+}
+
+model StockTransfer {
+  id           String   @id @default(cuid())
+  transferNo   String   @unique
+  fromBranchId String
+  fromBranch   Branch   @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranchId   String
+  toBranch     Branch   @relation("TransferTo", fields: [toBranchId], references: [id])
+  status       String   @default("REQUESTED") // REQUESTED | DELIVERED | RECEIVED | CLOSED | CANCELLED
+  mode         String   @default("NORMAL") // NORMAL | SIMPLE
+  notes        String?
+  createdAt    DateTime @default(now())
+  deliveredAt  DateTime?
+  receivedAt   DateTime?
+  createdBy    String?
+  items        StockTransferItem[]
+}
+
+model StockTransferItem {
+  id           String       @id @default(cuid())
+  transferId   String
+  transfer     StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  itemId       String
+  item         StockItem    @relation(fields: [itemId], references: [id])
+  qtyRequested Float
+  qtyDelivered Float        @default(0)
+  qtyReceived  Float        @default(0)
+}
+
+model StockAdjustment {
+  id        String   @id @default(cuid())
+  adjNo     String   @unique
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id])
+  reason    String   @default("STOCK_OPNAME") // STOCK_OPNAME | WASTAGE
+  notes     String?
+  createdAt DateTime @default(now())
+  createdBy String?
+  items     StockAdjustmentItem[]
+}
+
+model StockAdjustmentItem {
+  id          String   @id @default(cuid())
+  adjustmentId String
+  adjustment  StockAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Cascade)
+  itemId      String
+  item        StockItem @relation(fields: [itemId], references: [id])
+  systemQty   Float
+  countedQty  Float
+  diff        Float
+}
+
+// ─────────────────────────── Purchasing ───────────────────────────
+
+model Supplier {
+  id          String   @id @default(cuid())
+  name        String
+  phone       String?
+  email       String?
+  address     String?
+  createdAt   DateTime @default(now())
+  purchaseOrders PurchaseOrder[]
+}
+
+model PurchaseOrder {
+  id         String    @id @default(cuid())
+  poNo       String    @unique
+  branchId   String
+  branch     Branch    @relation(fields: [branchId], references: [id])
+  supplierId String
+  supplier   Supplier  @relation(fields: [supplierId], references: [id])
+  status     String    @default("ORDERED") // DRAFT | ORDERED | PARTIAL | RECEIVED | CLOSED | CANCELLED
+  total      Float     @default(0)
+  paidAmount Float     @default(0)
+  budgetId   String?
+  budget     Budget?   @relation(fields: [budgetId], references: [id])
+  notes      String?
+  expectedAt DateTime?
+  createdAt  DateTime  @default(now())
+  createdBy  String?
+  items      PurchaseOrderItem[]
+  receipts   GoodsReceipt[]
+  payments   SupplierPayment[]
+}
+
+model PurchaseOrderItem {
+  id        String      @id @default(cuid())
+  poId      String
+  po        PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  itemId    String
+  item      StockItem   @relation(fields: [itemId], references: [id])
+  qty       Float
+  price     Float // harga satuan
+  receivedQty Float     @default(0)
+}
+
+model GoodsReceipt {
+  id         String   @id @default(cuid())
+  grNo       String   @unique
+  poId       String
+  po         PurchaseOrder @relation(fields: [poId], references: [id])
+  branchId   String
+  branch     Branch   @relation(fields: [branchId], references: [id])
+  status     String   @default("RECEIVED")
+  notes      String?
+  receivedAt DateTime @default(now())
+  receivedBy String?
+  items      GoodsReceiptItem[]
+}
+
+model GoodsReceiptItem {
+  id       String      @id @default(cuid())
+  grId     String
+  gr       GoodsReceipt @relation(fields: [grId], references: [id], onDelete: Cascade)
+  itemId   String
+  item     StockItem   @relation(fields: [itemId], references: [id])
+  qty      Float
+  unitCost Float
+}
+
+model SupplierPayment {
+  id     String   @id @default(cuid())
+  payNo  String   @unique
+  poId   String
+  po     PurchaseOrder @relation(fields: [poId], references: [id])
+  amount Float
+  method String   @default("TRANSFER")
+  note   String?
+  paidAt DateTime @default(now())
+  paidBy String?
+}
+
+// ─────────────────────────── Produksi & Sales Material (B2B) ───────────────────────────
+
+model ProductionOrder {
+  id          String   @id @default(cuid())
+  prodNo      String   @unique
+  branchId    String
+  branch      Branch   @relation(fields: [branchId], references: [id])
+  bomId       String
+  qty         Float
+  status      String   @default("PLANNED") // PLANNED | IN_PROGRESS | DONE | CANCELLED
+  materialCost Float   @default(0)
+  notes       String?
+  createdAt   DateTime @default(now())
+  completedAt DateTime?
+  createdBy   String?
+}
+
+model MaterialSale {
+  id             String   @id @default(cuid())
+  saleNo         String   @unique
+  fromBranchId   String
+  fromBranch     Branch   @relation(fields: [fromBranchId], references: [id])
+  partnerName    String
+  total          Float    @default(0)
+  cogs           Float    @default(0)
+  notes          String?
+  createdAt      DateTime @default(now())
+  createdBy      String?
+  items          MaterialSaleItem[]
+}
+
+model MaterialSaleItem {
+  id         String      @id @default(cuid())
+  saleId     String
+  sale       MaterialSale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  itemId     String
+  item       StockItem   @relation(fields: [itemId], references: [id])
+  qty        Float
+  price      Float
+  unitCost   Float       @default(0)
+}
+
+// ─────────────────────────── Keuangan, Anggaran & Akuntansi ───────────────────────────
+
+model CashTransaction {
+  id        String   @id @default(cuid())
+  trxNo     String   @unique
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id])
+  type      String // RECEIVE | PAYMENT | INTERCASH_IN | INTERCASH_OUT
+  category  String
+  amount    Float
+  method    String   @default("TRANSFER") // CASH | TRANSFER | QRIS | EDC
+  refType   String?
+  refId     String?
+  note      String?
+  createdAt DateTime @default(now())
+  createdBy String?
+}
+
+model Budget {
+  id         String   @id @default(cuid())
+  code       String   @unique
+  name       String
+  period     String // YYYY-MM
+  branchId   String?
+  branch     Branch?  @relation(fields: [branchId], references: [id])
+  costCenter String   @default("OPERASIONAL")
+  amount     Float
+  usedAmount Float    @default(0)
+  createdAt  DateTime @default(now())
+  purchaseOrders PurchaseOrder[]
+}
+
+model Account {
+  id       String  @id @default(cuid())
+  code     String  @unique
+  name     String
+  type     String // ASSET | LIABILITY | EQUITY | REVENUE | COGS | EXPENSE
+  isCash   Boolean @default(false)
+  lines    JournalLine[]
+}
+
+model JournalEntry {
+  id        String   @id @default(cuid())
+  journalNo String   @unique
+  branchId  String
+  branch    Branch   @relation(fields: [branchId], references: [id])
+  date      DateTime @default(now())
+  type      String   @default("AUTO") // AUTO | MANUAL | RECURRING | DEPRECIATION | CLOSING
+  memo      String
+  refType   String?
+  refId     String?
+  isPosted  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  createdBy String?
+  lines     JournalLine[]
+}
+
+model JournalLine {
+  id        String   @id @default(cuid())
+  entryId   String
+  entry     JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  accountId String
+  account   Account  @relation(fields: [accountId], references: [id])
+  debit     Float    @default(0)
+  credit    Float    @default(0)
+  memo      String?
+}
+
+// ─────────────────────────── Aset Tetap ───────────────────────────
+
+model FixedAsset {
+  id            String   @id @default(cuid())
+  code          String   @unique
+  name          String
+  branchId      String
+  branch        Branch   @relation(fields: [branchId], references: [id])
+  category      String   @default("Peralatan")
+  purchaseDate  DateTime
+  cost          Float
+  salvageValue  Float    @default(0)
+  usefulLifeMonths Int
+  method        String   @default("STRAIGHT_LINE")
+  accumulatedDepreciation Float @default(0)
+  status        String   @default("ACTIVE") // ACTIVE | SOLD | DISPOSED
+  disposedAt    DateTime?
+  saleValue     Float?
+  createdAt     DateTime @default(now())
+  depreciations AssetDepreciation[]
+  maintenances  AssetMaintenance[]
+}
+
+model AssetDepreciation {
+  id         String     @id @default(cuid())
+  assetId    String
+  asset      FixedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  period     String // YYYY-MM
+  amount     Float
+  journalNo  String?
+  createdAt  DateTime   @default(now())
+
+  @@unique([assetId, period])
+}
+
+model AssetMaintenance {
+  id          String     @id @default(cuid())
+  assetId     String
+  asset       FixedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  date        DateTime   @default(now())
+  description String
+  cost        Float      @default(0)
+  createdAt   DateTime   @default(now())
+}

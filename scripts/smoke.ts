@@ -1,0 +1,313 @@
+/* Uji asap alur inti terhadap server yang berjalan (http://localhost:3000). */
+import { PrismaClient } from "@prisma/client";
+
+const prisma = new PrismaClient();
+const BASE = process.env.SMOKE_BASE || "http://localhost:3000";
+let passed = 0;
+let failed = 0;
+
+function check(name: string, cond: boolean, extra = "") {
+  if (cond) {
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } else {
+    failed++;
+    console.log(`  ✗ ${name} ${extra}`);
+  }
+}
+
+async function login(email: string, password = "demo1234") {
+  const res = await fetch(`${BASE}/api/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) throw new Error(`login gagal ${email}`);
+  const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  return cookie;
+}
+
+async function api(path: string, cookie: string, method = "POST", body?: unknown) {
+  const res = await fetch(`${BASE}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", cookie },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  return { status: res.status, data };
+}
+
+async function main() {
+  const kemang = await prisma.branch.findUniqueOrThrow({ where: { code: "KMG" } });
+  const ck = await prisma.branch.findUniqueOrThrow({ where: { code: "CK" } });
+  const senopati = await prisma.branch.findUniqueOrThrow({ where: { code: "SNP" } });
+  const menuKopi = await prisma.menuItem.findUniqueOrThrow({ where: { sku: "KP-01" } });
+  const menuSnack = await prisma.menuItem.findUniqueOrThrow({ where: { sku: "SN-01" } });
+  const beans = await prisma.stockItem.findUniqueOrThrow({ where: { sku: "BB-01" } });
+  const sambal = await prisma.stockItem.findUniqueOrThrow({ where: { sku: "BB-22" } });
+  const cabai = await prisma.stockItem.findUniqueOrThrow({ where: { sku: "BB-10" } });
+  const tableK01 = await prisma.diningTable.findFirstOrThrow({ where: { branchId: kemang.id, code: "K01" } });
+  const supplier = await prisma.supplier.findFirstOrThrow({});
+  const budget = await prisma.budget.findFirstOrThrow({ where: { branchId: kemang.id } });
+
+  const kasir = await login("kasir.kemang@imbs.id");
+  const admin = await login("admin@imbs.id");
+  const dapur = await login("dapur@imbs.id");
+  const adminPos = await login("adminpos@imbs.id");
+  const gudang = await login("gudang@imbs.id");
+  const paketKopi = await prisma.menuItem.findUniqueOrThrow({ where: { sku: "PK-01" } });
+
+  console.log("1. POS: pesanan tunai → stok terpotong, jurnal terbentuk");
+  const beforeBeans = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  const orderRes = await api("/api/pos/orders", kasir, "POST", {
+    branchId: kemang.id,
+    channel: "TAKEAWAY",
+    items: [{ menuItemId: menuKopi.id, qty: 2 }],
+    payments: [{ method: "CASH", amount: 100000 }],
+    idempotencyKey: `smoke-${Date.now()}`,
+  });
+  check("POST /api/pos/orders 200", orderRes.status === 200, JSON.stringify(orderRes.data).slice(0, 200));
+  const order = orderRes.data.order;
+  check("total = 62.160 (PPN 11%, tanpa service takeaway)", order?.total === 62160, `total=${order?.total}`);
+  check("kembalian = 37.840", order?.change === 37840, `change=${order?.change}`);
+  const afterBeans = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  check("stok biji kopi berkurang 36 gram", Math.abs(beforeBeans - afterBeans - 36) < 0.001, `${beforeBeans} → ${afterBeans}`);
+  const journals = await prisma.journalEntry.findMany({ where: { refType: "ORDER", refId: order.id }, include: { lines: true } });
+  check("jurnal penjualan terbentuk", journals.length === 1);
+  const jl = journals[0]?.lines || [];
+  const dr = jl.reduce((s, l) => s + l.debit, 0);
+  const cr = jl.reduce((s, l) => s + l.credit, 0);
+  check("jurnal seimbang", Math.abs(dr - cr) < 0.01 && dr > 0, `Dr ${dr} Cr ${cr}`);
+  check("PPN keluaran 6.160", jl.some((l) => l.credit === 6160), JSON.stringify(jl.map((l) => [l.debit, l.credit])));
+
+  console.log("2. QR self-order → dilunasi kasir");
+  const qrRes = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke QR",
+    items: [{ menuItemId: menuSnack.id, qty: 1 }],
+  });
+  check("POST /api/public/orders 200", qrRes.status === 200, JSON.stringify(qrRes.data).slice(0, 200));
+  const qrOrder = qrRes.data.order;
+  check("QR order UNPAID", qrOrder?.id && (await prisma.order.findUnique({ where: { id: qrOrder.id } }))?.paymentStatus === "UNPAID");
+  const payRes = await api(`/api/orders/${qrOrder.id}/pay`, kasir, "POST", { payments: [{ method: "QRIS", amount: qrOrder.total }] });
+  check("pelunasan QR 200", payRes.status === 200, JSON.stringify(payRes.data).slice(0, 200));
+  check("status jadi PAID", payRes.data.order?.paymentStatus === "PAID");
+  const qrJournal = await prisma.journalEntry.count({ where: { refType: "ORDER", refId: qrOrder.id } });
+  check("jurnal pelunasan terbentuk", qrJournal === 1);
+  const qrFull = await prisma.order.findUniqueOrThrow({ where: { id: qrOrder.id } });
+  check("HPP tersimpan di pesanan", qrFull.cogs > 0, `cogs=${qrFull.cogs}`);
+  const qrJournalRow = await prisma.journalEntry.findFirst({ where: { refType: "ORDER", refId: qrOrder.id }, include: { lines: true } });
+  check("jurnal pelunasan memuat HPP", !!qrJournalRow && qrJournalRow.lines.some((l) => l.debit === qrFull.cogs && l.debit > 0));
+
+  console.log("2b. Keamanan: pemisahan peran, cabang kasir, validasi paket");
+  const qr2 = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke QR 2",
+    items: [{ menuItemId: menuSnack.id, qty: 1 }],
+  });
+  const kitchenPay = await api(`/api/orders/${qr2.data.order.id}/pay`, dapur, "POST", { payments: [{ method: "CASH", amount: qr2.data.order.total }] });
+  check("dapur tidak boleh melunasi pesanan (403)", kitchenPay.status === 403, `status ${kitchenPay.status}`);
+  const kitchenShift = await api("/api/pos/shifts", dapur, "POST", { action: "close", branchId: kemang.id, closingCash: 0 });
+  check("dapur tidak boleh menutup shift (403)", kitchenShift.status === 403, `status ${kitchenShift.status}`);
+  const crossBranch = await api("/api/pos/orders", kasir, "POST", {
+    branchId: senopati.id,
+    channel: "TAKEAWAY",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+    payments: [{ method: "CASH", amount: 100000 }],
+  });
+  check("kasir ditolak membuat pesanan di cabang lain", crossBranch.status === 400, `status ${crossBranch.status}`);
+  const escalate = await api("/api/settings/users", adminPos, "POST", { name: "Escalate", email: "escalate@imbs.id", role: "SUPER_ADMIN", pin: "1234", password: "demo1234" });
+  check("admin POS tidak boleh membuat Super Admin (403)", escalate.status === 403, `status ${escalate.status}`);
+  const resOther = await api("/api/reservations", kasir, "POST", {
+    branchId: senopati.id,
+    customerName: "Smoke Lintas Cabang",
+    phone: "081299990001",
+    dateTime: new Date(Date.now() + 86400000).toISOString(),
+    pax: 2,
+  });
+  check("kasir ditolak membuat reservasi di cabang lain", resOther.status === 400, `status ${resOther.status}`);
+  const resOwn = await api("/api/reservations", kasir, "POST", {
+    branchId: kemang.id,
+    customerName: "Smoke Reservasi",
+    phone: "081299990002",
+    dateTime: new Date(Date.now() + 86400000).toISOString(),
+    pax: 2,
+  });
+  check("kasir boleh membuat reservasi di cabangnya (200)", resOwn.status === 200, `status ${resOwn.status}`);
+  const lockedNoBranch = await api("/api/settings/users", admin, "POST", {
+    name: "Smoke Tanpa Cabang",
+    email: "smoke-tanpa-cabang@imbs.id",
+    role: "KASIR",
+    pin: "1234",
+    password: "demo1234",
+  });
+  check("pengguna peran terkunci tanpa cabang ditolak", lockedNoBranch.status === 400, `status ${lockedNoBranch.status}`);
+  await prisma.user.deleteMany({ where: { email: "smoke-dengan-cabang@imbs.id" } });
+  const lockedWithBranch = await api("/api/settings/users", admin, "POST", {
+    name: "Smoke Dengan Cabang",
+    email: "smoke-dengan-cabang@imbs.id",
+    role: "KASIR",
+    branchId: kemang.id,
+    pin: "1234",
+    password: "demo1234",
+  });
+  check("pengguna peran terkunci dengan cabang diterima (200)", lockedWithBranch.status === 200, `status ${lockedWithBranch.status}`);
+  await prisma.user.deleteMany({ where: { email: "smoke-dengan-cabang@imbs.id" } });
+  const adminPosSettings = await fetch(`${BASE}/settings`, { headers: { cookie: adminPos }, redirect: "manual" });
+  const adminPosHtml = await adminPosSettings.text();
+  check(
+    "halaman Pengaturan Admin POS tidak memuat data pengguna",
+    adminPosSettings.status === 200 && !adminPosHtml.includes("kasir.kemang@imbs.id"),
+    `status ${adminPosSettings.status}`,
+  );
+  const adminSettings = await fetch(`${BASE}/settings`, { headers: { cookie: admin }, redirect: "manual" });
+  const adminHtml = await adminSettings.text();
+  check("halaman Pengaturan Super Admin memuat data pengguna", adminSettings.status === 200 && adminHtml.includes("kasir.kemang@imbs.id"));
+  const badPkg = await api("/api/pos/orders", kasir, "POST", {
+    branchId: kemang.id,
+    channel: "TAKEAWAY",
+    items: [{ menuItemId: paketKopi.id, qty: 1, packageOptionIds: [menuSnack.id] }],
+    payments: [{ method: "CASH", amount: 100000 }],
+  });
+  check("pilihan paket tidak valid ditolak", badPkg.status === 400, `status ${badPkg.status}`);
+
+  console.log("3. Bill meja + split bill");
+  const billRes = await api("/api/pos/orders", kasir, "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "DINE_IN",
+    items: [
+      { menuItemId: menuKopi.id, qty: 1 },
+      { menuItemId: menuSnack.id, qty: 1 },
+    ],
+  });
+  check("simpan tagihan (unpaid) 200", billRes.status === 200, JSON.stringify(billRes.data).slice(0, 200));
+  const bill = billRes.data.order;
+  check("bill UNPAID", bill?.paymentStatus === "UNPAID");
+  const itemKopi = bill.items.find((i: { name: string }) => i.name.includes("Kopi"));
+  const splitRes = await api(`/api/orders/${bill.id}/split`, kasir, "POST", { itemIds: [itemKopi.id] });
+  check("split bill 200", splitRes.status === 200, JSON.stringify(splitRes.data).slice(0, 200));
+  check("tagihan baru berisi 1 item", splitRes.data.created?.items?.length === 1);
+  const movedSubtotal = 28000;
+  const expectedMoved = Math.round(movedSubtotal * 1.05 * 1.11);
+  check("total tagihan pisahan benar (service 5% + PPN 11%)", splitRes.data.created?.total === expectedMoved, `got ${splitRes.data.created?.total} expected ${expectedMoved}`);
+  const billAfter = await prisma.order.findUniqueOrThrow({ where: { id: bill.id } });
+  const movedAfter = await prisma.order.findUniqueOrThrow({ where: { id: splitRes.data.created.id } });
+  check("HPP teralokasi saat split bill", movedAfter.cogs > 0 && Math.abs(movedAfter.cogs + billAfter.cogs - bill.cogs) < 0.01, `${bill.cogs} → ${movedAfter.cogs} + ${billAfter.cogs}`);
+
+  console.log("4. Purchasing: PO → terima barang → bayar");
+  const stockBefore = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  const budgetBefore = (await prisma.budget.findUniqueOrThrow({ where: { id: budget.id } })).usedAmount;
+  const poRes = await api("/api/purchasing/orders", admin, "POST", {
+    branchId: kemang.id,
+    supplierId: supplier.id,
+    budgetId: budget.id,
+    notes: "Smoke PO",
+    items: [{ itemId: beans.id, qty: 1000, price: 260 }],
+  });
+  check("buat PO 200", poRes.status === 200, JSON.stringify(poRes.data).slice(0, 200));
+  const po = poRes.data.po;
+  const budgetAfter = (await prisma.budget.findUniqueOrThrow({ where: { id: budget.id } })).usedAmount;
+  check("anggaran terpotong 260.000", Math.abs(budgetAfter - budgetBefore - 260000) < 0.01, `${budgetBefore} → ${budgetAfter}`);
+  const overBudget = await api("/api/purchasing/orders", admin, "POST", {
+    branchId: kemang.id,
+    supplierId: supplier.id,
+    budgetId: budget.id,
+    items: [{ itemId: beans.id, qty: 1000000, price: 100 }],
+  });
+  check("PO melebihi anggaran ditolak", overBudget.status === 400);
+  const gudangReceive = await api(`/api/purchasing/orders/${po.id}/receive`, gudang, "POST", { notes: "Smoke lintas cabang" });
+  check("gudang ditolak menerima PO cabang lain", gudangReceive.status === 400, `status ${gudangReceive.status}`);
+  const gudangPay = await api(`/api/purchasing/orders/${po.id}/pay`, gudang, "POST", { amount: 1000, method: "TRANSFER" });
+  check("gudang ditolak membayar PO cabang lain", gudangPay.status === 400, `status ${gudangPay.status}`);
+  const grRes = await api(`/api/purchasing/orders/${po.id}/receive`, admin, "POST", { notes: "Smoke terima" });
+  check("terima barang 200", grRes.status === 200, JSON.stringify(grRes.data).slice(0, 200));
+  const stockAfterReceipt = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
+  check("stok bertambah 1000", Math.abs(stockAfterReceipt - stockBefore - 1000) < 0.001);
+  const grJournal = await prisma.journalEntry.findFirst({ where: { refType: "GOODS_RECEIPT", refId: grRes.data.gr.id }, include: { lines: true } });
+  check("jurnal GR: Dr persediaan / Cr utang", !!grJournal && grJournal.lines.some((l) => l.debit === 260000) && grJournal.lines.some((l) => l.credit === 260000));
+  const poPayRes = await api(`/api/purchasing/orders/${po.id}/pay`, admin, "POST", { amount: 260000, method: "TRANSFER" });
+  check("bayar PO 200", poPayRes.status === 200, JSON.stringify(poPayRes.data).slice(0, 200));
+  const poAfter = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } });
+  check("PO lunas", Math.abs(poAfter.paidAmount - 260000) < 0.01);
+
+  console.log("5. Produksi BOM bertingkat: Sambal Geprek (bahan setengah jadi)");
+  const bomSambal = await prisma.bom.findFirstOrThrow({ where: { productType: "STOCK", productId: sambal.id } });
+  const sambalBefore = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: sambal.id, branchId: ck.id } } }))!.qty;
+  const cabaiBefore = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: cabai.id, branchId: ck.id } } }))!.qty;
+  const prodRes = await api("/api/production/orders", admin, "POST", { branchId: ck.id, bomId: bomSambal.id, qty: 1 });
+  check("produksi 200", prodRes.status === 200, JSON.stringify(prodRes.data).slice(0, 200));
+  const sambalAfter = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: sambal.id, branchId: ck.id } } }))!.qty;
+  const cabaiAfter = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: cabai.id, branchId: ck.id } } }))!.qty;
+  check("stok sambal +1000 ml", Math.abs(sambalAfter - sambalBefore - 1000) < 0.001);
+  check("stok cabai -400 gram", Math.abs(cabaiBefore - cabaiAfter - 400) < 0.001);
+  check("HPP produksi > 0", (prodRes.data.order?.materialCost || 0) > 0, `cost=${prodRes.data.order?.materialCost}`);
+
+  console.log("6. Penyusutan aset otomatis");
+  const d = new Date();
+  d.setMonth(d.getMonth() + 1);
+  const nextPeriod = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const depRes = await api("/api/assets/depreciation", admin, "POST", { period: nextPeriod });
+  check("penyusutan 200", depRes.status === 200, JSON.stringify(depRes.data).slice(0, 200));
+  check("ada aset yang disusutkan", (depRes.data.count || 0) > 0, JSON.stringify(depRes.data));
+  const depJournal = await prisma.journalEntry.findFirst({ where: { type: "DEPRECIATION", date: { gte: new Date(`${nextPeriod}-01T00:00:00`) } }, include: { lines: true } });
+  check("jurnal penyusutan Dr beban / Cr akumulasi", !!depJournal && depJournal.lines.some((l) => l.debit > 0) && depJournal.lines.some((l) => l.credit > 0));
+
+  console.log("7. Loyalitas: tukar poin → voucher");
+  const nadia = await prisma.customer.findUniqueOrThrow({ where: { phone: "081210001001" } });
+  const pointsBefore = nadia.points;
+  const vRes = await api("/api/loyalty/vouchers", kasir, "POST", { customerId: nadia.id, name: "Smoke Voucher", discountType: "AMOUNT", value: 10000, pointsCost: 100 });
+  check("terbit voucher 200", vRes.status === 200, JSON.stringify(vRes.data).slice(0, 200));
+  const nadiaAfter = await prisma.customer.findUniqueOrThrow({ where: { id: nadia.id } });
+  check("poin berkurang 100", nadiaAfter.points === pointsBefore - 100, `${pointsBefore} → ${nadiaAfter.points}`);
+
+  console.log("8. Shift buka & tutup (admin di Kemang)");
+  const openRes = await api("/api/pos/shifts", admin, "POST", { action: "open", branchId: kemang.id, openingCash: 500000 });
+  check("buka shift 200", openRes.status === 200, JSON.stringify(openRes.data).slice(0, 200));
+  const closeRes = await api("/api/pos/shifts", admin, "POST", { action: "close", branchId: kemang.id, closingCash: 500000, notes: "Smoke" });
+  check("tutup shift 200", closeRes.status === 200, JSON.stringify(closeRes.data).slice(0, 200));
+  check("selisih 0 (tanpa transaksi tunai)", closeRes.data.summary?.difference === 0, JSON.stringify(closeRes.data.summary));
+
+  console.log("9. Halaman utama merespons 200");
+  for (const path of ["/dashboard", "/pos", "/kds", "/reservations", "/loyalty", "/insights", "/inventory", "/purchasing", "/production", "/b2b", "/finance", "/accounting", "/assets", "/settings"]) {
+    const res = await fetch(`${BASE}${path}`, { headers: { cookie: admin }, redirect: "manual" });
+    check(`GET ${path}`, res.status === 200, `status ${res.status}`);
+  }
+  for (const path of [`/order/${kemang.id}/${tableK01.id}`, `/kiosk`, "/pos/display"]) {
+    const res = await fetch(`${BASE}${path}`, { redirect: "manual" });
+    check(`GET ${path} (publik)`, res.status === 200, `status ${res.status}`);
+  }
+  // RBAC: kasir tidak boleh buka halaman finance
+  const rbac = await fetch(`${BASE}/finance`, { headers: { cookie: kasir }, redirect: "manual" });
+  check("kasir ditolak dari /finance (redirect)", rbac.status === 307 || rbac.status === 302, `status ${rbac.status}`);
+  const hdr = await fetch(`${BASE}/login`);
+  check("header keamanan nosniff terpasang", hdr.headers.get("x-content-type-options") === "nosniff");
+
+  console.log("10. Batas percobaan login (anti brute force PIN)");
+  let lastStatus = 0;
+  for (let i = 0; i < 9; i++) {
+    const r = await fetch(`${BASE}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "ratelimit-smoke@imbs.id", password: "salah" }),
+    });
+    lastStatus = r.status;
+  }
+  check("login dibatasi setelah 8 percobaan gagal (429)", lastStatus === 429, `status ${lastStatus}`);
+
+  console.log(`\nSelesai: ${passed} lolos, ${failed} gagal`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+main()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await prisma.$disconnect();
+  });
