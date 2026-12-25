@@ -2,6 +2,7 @@
 import { PrismaClient } from "@prisma/client";
 import { calcOrderAmounts, toNum } from "../src/lib/money";
 import { printerErrorMessage } from "../src/lib/escpos-web";
+import { buildKitchenTicketEscPos, buildReceiptEscPos } from "../src/lib/escpos";
 import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dateKey as wibDateKey } from "../src/lib/time";
@@ -430,7 +431,50 @@ async function main() {
     "pesan galat WebUSB berbahasa Indonesia",
     printerErrorMessage(new Error("Failed to execute 'requestDevice' on 'USB': Must be handling a user gesture to show a permission request.")).includes("Klik tombol printer") &&
       printerErrorMessage(new Error("No device selected.")) === "Pemilihan printer dibatalkan" &&
-      printerErrorMessage(new Error("Access denied")) === "Akses printer ditolak. Periksa izin USB di browser."
+      printerErrorMessage(new Error("Access denied")) === "Akses printer ditolak. Periksa izin USB di browser." &&
+      printerErrorMessage(new Error("Transfer USB gagal (stall)")).includes("Matikan lalu nyalakan ulang printer")
+  );
+  const receiptBytes = buildReceiptEscPos({
+    branchName: "IMBS Kemang",
+    orderNo: "INV-SMOKE-1",
+    dateText: "25 Des 2026 10.00",
+    channelText: "Takeaway",
+    items: [{ name: "Es Kopi × Susu", qty: 2, lineTotal: 50000 }],
+    subtotal: 50000,
+    discountTotal: 0,
+    serviceCharge: 0,
+    tax: 5500,
+    total: 55500,
+    payments: [{ label: "Tunai", amount: 60000 }],
+    change: 4500,
+  });
+  const receiptText = Buffer.from(receiptBytes).toString("latin1");
+  check(
+    "byte ESC/POS struk lengkap (init, tengah, tebal, potong)",
+    receiptBytes[0] === 0x1b && receiptBytes[1] === 0x40 &&
+      receiptText.includes("\x1b\x61\x01") && receiptText.includes("\x1b\x45\x01") &&
+      receiptText.includes("TOTAL") && receiptText.includes("Es Kopi  Susu") && !receiptBytes.includes(0xd7) &&
+      receiptBytes.slice(-4).join(",") === "29,86,66,0" &&
+      receiptBytes.includes(0x1d) && receiptBytes.includes(0x21),
+    `${receiptBytes.length} bytes`
+  );
+  const ticketBytes = buildKitchenTicketEscPos({
+    branchName: "IMBS Kemang",
+    orderNo: "INV-SMOKE-2",
+    channelText: "Dine-in",
+    tableName: "K01",
+    customerName: "Budi",
+    createdAtText: "25 Des 2026 10.05",
+    items: [{ name: "Kopi Susu", qty: 1, notes: "Tanpa es", options: ["Less Sugar"] }],
+    notes: "Prioritas",
+  });
+  const ticketText = Buffer.from(ticketBytes).toString("latin1");
+  check(
+    "byte ESC/POS tiket dapur memuat meja, opsi, catatan, potong",
+    ticketText.includes("TIKET DAPUR") && ticketText.includes("INV-SMOKE-2") && ticketText.includes("K01") &&
+      ticketText.includes("Isi: Less Sugar") && ticketText.includes("Catatan: Tanpa es") && ticketText.includes("CATATAN: Prioritas") &&
+      ticketBytes.slice(-4).join(",") === "29,86,66,0",
+    `${ticketBytes.length} bytes`
   );
 
   console.log("9. Halaman utama merespons 200");

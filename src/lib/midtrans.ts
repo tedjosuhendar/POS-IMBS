@@ -38,6 +38,8 @@ export type GatewayConfig = {
   baseUrl: string;
   qrAcquirer: string;
   banks: string[];
+  /** URL kembali ke aplikasi setelah bayar GoPay/ShopeePay (shopeepay.callback_url wajib diisi). */
+  callbackUrl: string;
 };
 
 export function getGatewayConfig(): GatewayConfig {
@@ -59,6 +61,7 @@ export function getGatewayConfig(): GatewayConfig {
     baseUrl: (process.env.MIDTRANS_API_BASE || (production ? "https://api.midtrans.com" : "https://api.sandbox.midtrans.com")).replace(/\/+$/, ""),
     qrAcquirer: (process.env.MIDTRANS_QR_ACQUIRER || "gopay").trim(),
     banks: banks.length ? banks : ["bca", "bni", "bri", "permata"],
+    callbackUrl: (process.env.MIDTRANS_CALLBACK_URL || "https://imbs.id/pos").trim(),
   };
 }
 
@@ -105,8 +108,9 @@ async function call(cfg: GatewayConfig, method: "GET" | "POST", path: string, bo
 }
 
 export function parseExpiry(payload: Record<string, unknown>): Date | null {
-  // Format Midtrans: "2026-12-23 14:05:00" (WIB, GMT+7)
-  const raw = typeof payload.expiry_time === "string" ? payload.expiry_time : "";
+  // Format Midtrans: "2026-12-23 14:05:00" (WIB, GMT+7). QRIS memakai expire_time, VA memakai expiry_time.
+  const raw =
+    typeof payload.expiry_time === "string" ? payload.expiry_time : typeof payload.expire_time === "string" ? payload.expire_time : "";
   const m = raw.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/);
   if (!m) return null;
   const d = new Date(`${m[1]}T${m[2]}+07:00`);
@@ -162,6 +166,10 @@ export async function chargeEwallet(cfg: GatewayConfig, input: { orderId: string
     payment_type: input.channel,
     transaction_details: { order_id: input.orderId, gross_amount: Math.round(input.amount) },
     ...(input.customerName ? { customer_details: { first_name: input.customerName.slice(0, 40) } } : {}),
+    // Objek gopay / shopeepay wajib menurut dokumentasi Midtrans; shopeepay.callback_url wajib diisi.
+    ...(input.channel === "gopay"
+      ? { gopay: { enable_callback: true, callback_url: cfg.callbackUrl } }
+      : { shopeepay: { callback_url: cfg.callbackUrl } }),
     custom_expiry: { expiry_duration: 15, unit: "minute" },
   });
   if (!res.ok) return { ok: false as const, error: res.error || "Gagal membuat pembayaran dompet digital" };

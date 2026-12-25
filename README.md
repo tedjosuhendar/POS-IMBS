@@ -122,8 +122,8 @@ Tanpa kunci Midtrans, mode simulasi tetap berjalan: QRIS/VA langsung dianggap lu
 
 
 ```bash
-npm run smoke            # 122 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, Decimal, keamanan terhadap server berjalan (port 3000)
-npm run check:payments   # 40 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
+npm run smoke            # 124 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, Decimal, byte ESC/POS, keamanan terhadap server berjalan (port 3000)
+npm run check:payments   # 43 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
 ```
 
 `check:payments` tidak memanggil Midtrans sungguhan. Uji ini butuh build terbaru dan database seed; jalankan `npm run db:reset` setelahnya bila ingin data bersih.
@@ -135,6 +135,7 @@ CI GitHub Actions (`.github/workflows/ci.yml`) menjalankan PostgreSQL 16, migras
 | Env | Fungsi |
 |---|---|
 | `CHANNEL_WEBHOOK_SECRET` | Rahasia HMAC bersama untuk webhook kanal delivery; opsional ditimpa per kanal dengan `GOFOOD_WEBHOOK_SECRET`, `GRABFOOD_WEBHOOK_SECRET`, `SHOPEEFOOD_WEBHOOK_SECRET`. Wajib di produksi. |
+| `MIDTRANS_CALLBACK_URL` | URL kembali ke aplikasi setelah bayar GoPay/ShopeePay; dikirim sebagai `shopeepay.callback_url` (wajib di Midtrans) dan `gopay.callback_url`. Default `https://imbs.id/pos`. |
 
 Endpoint webhook kanal: `POST /api/webhooks/channels/{GOFOOD|GRABFOOD|SHOPEEFOOD}` dengan header `x-channel-signature` (HMAC-SHA256 hex dari raw body). Payload: `{ externalOrderId, branchCode, customerName, notes, items: [{ sku, qty, notes }] }`. Tanpa env rahasia di produksi, webhook ditolak 404.
 

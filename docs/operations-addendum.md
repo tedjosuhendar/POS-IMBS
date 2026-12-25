@@ -23,7 +23,8 @@ Dokumen ini melengkapi [ARSITEKTUR.md](ARSITEKTUR.md) untuk fitur yang ditambahk
 
 ## 4. Dompet digital Midtrans
 
-- `startGatewayCharge` menerima `QRIS`, `VA`, `GOPAY`, `SHOPEEPAY`; `chargeEwallet` memanggil `/v2/charge` dengan `payment_type: gopay|shopeepay` dan menyimpan `deeplinkUrl` (dan `qrUrl` bila ada) di `Payment`.
+- `startGatewayCharge` menerima `QRIS`, `VA`, `GOPAY`, `SHOPEEPAY`; `chargeEwallet` memanggil `/v2/charge` dengan `payment_type: gopay|shopeepay`, objek `gopay: { enable_callback: true, callback_url }` atau `shopeepay: { callback_url }` (wajib menurut dokumentasi Midtrans; URL dari `MIDTRANS_CALLBACK_URL`, default `https://imbs.id/pos`), lalu menyimpan `deeplinkUrl` (dan `qrUrl` bila ada) di `Payment`.
+- `parseExpiry` menerima `expiry_time` (VA) dan `expire_time` (QRIS).
 - Modal gateway kasir menampilkan QR/tautan aplikasi. Metode tidak dikenal ditolak 400.
 
 ## 5. Tutup buku & laporan
@@ -47,6 +48,7 @@ Dokumen ini melengkapi [ARSITEKTUR.md](ARSITEKTUR.md) untuk fitur yang ditambahk
 
 - `public/manifest.webmanifest`, `public/sw.js`, `public/offline.html`; service worker mendaftar dari root layout (`ServiceWorkerRegister`). Navigasi network-first dengan fallback `/offline.html`; aset statis cache-first; API tidak di-cache.
 - `src/lib/escpos.ts` membentuk byte ESC/POS struk dan tiket dapur; `src/lib/escpos-web.ts` mengirimnya via WebUSB (Chrome/Edge). Tombol **Hubungkan printer** di POS/KDS, **Cetak printer** di modal struk, **Cetak tiket** di kartu KDS.
+- WebUSB hanya berjalan di secure context (HTTPS atau localhost); di HTTP biasa tombol printer menampilkan pesan agar membuka aplikasi lewat HTTPS. `sendEscPos` memilih interface yang punya endpoint bulk OUT dan memeriksa status transfer.
 - Perangkat keras nyata belum diuji di lingkungan pengembangan; dialog cetak browser tetap tersedia sebagai cadangan.
 
 ## 9. Jejak audit

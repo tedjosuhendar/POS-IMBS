@@ -47,7 +47,7 @@ Next.js App Router  ──►  Server Component: baca data langsung via Prisma (
 prisma/schema.prisma        Skema pusat (37 model)
 prisma/migrations/          Migrasi SQL PostgreSQL (prisma migrate deploy)
 prisma/seed.ts              Data contoh 3 cabang, 14 hari transaksi, COA, aset, dll.
-scripts/smoke.ts            Uji asap 122 pemeriksaan terhadap server berjalan
+scripts/smoke.ts            Uji asap 124 pemeriksaan terhadap server berjalan
 scripts/payment-check.ts    Uji gateway QRIS/VA dengan server Midtrans tiruan lokal
 src/lib/orders.ts           Inti transaksi penjualan
 src/lib/inventory.ts        Ledger stok, konsumsi BOM, produksi
@@ -283,7 +283,7 @@ Akun demo (sandi `demo1234`): `admin@imbs.id` (Super Admin), `adminpos@imbs.id`,
 
 ## 8. Catatan tinjauan ulang
 
-Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 122/122 dan `npm run check:payments` 40/40):
+Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 124/124 dan `npm run check:payments` 43/43):
 
 - **RBAC:** peran KITCHEN tidak lagi bisa melunasi pesanan, membuka/menutup shift, atau mengubah meja (hanya `guard("pos")`); pindah meja lewat PATCH pesanan juga butuh peran POS.
 - **Batas cabang:** KASIR tidak bisa melunasi, charge, split, atau memindahkan pesanan/meja/shift cabang lain; shift POS selalu ditentukan server, bukan dari klien.
@@ -302,3 +302,10 @@ Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 122/122 dan `npm run ch
 - **Tata letak mobile:** Semua halaman 6 peran diuji pada lebar 360, 390, dan 320 px tanpa luapan horizontal. Header halaman membungkus tombol aksi; kontrol periode penyusutan di Aset Tetap ikut membungkus di layar sempit; tabel lebar digulir di dalam kartu; menu mobile menampilkan modul sesuai peran.
 - **Tampilan sempit:** Grid kartu memakai `grid-cols-1` dan `.bezel { min-width: 0 }` sehingga tabel/select panjang tidak lagi membuat halaman (dashboard, loyalitas, keuangan, kiosk) melebar ke samping di layar 390 px.
 - **Alur yang diuji di browser:** kasir bayar tunai sampai struk; dapur menerima transfer dan menggerakkan KDS Antre → Dimasak; gudang mengirim transfer terkunci ke cabangnya; keuangan mencatat kas keluar dan jurnal manual; admin melihat 4 tab pengaturan.
+
+### 8.2 Perbaikan gateway dompet digital & printer termal
+
+- **GoPay/ShopeePay:** `chargeEwallet` kini mengirim objek `gopay: { enable_callback: true, callback_url }` dan `shopeepay: { callback_url }` sesuai dokumentasi Midtrans Core API (sebelumnya objek wajib ini tidak dikirim sehingga charge ShopeePay/GoPay di sandbox berisiko ditolak). URL diatur lewat `MIDTRANS_CALLBACK_URL` (default `https://imbs.id/pos`).
+- **Kedaluwarsa QRIS:** `parseExpiry` membaca `expiry_time` maupun `expire_time` (QRIS mengembalikan `expire_time`), sehingga waktu kedaluwarsa dari charge QRIS tersimpan benar (WIB → UTC).
+- **WebUSB:** `sendEscPos` mencari antarmuka dengan endpoint bulk OUT di semua interface (bukan hanya interface 0), memeriksa status `transferOut` (stall/babble → pesan Indonesia), menutup perangkat lama saat pasang ulang, dan `pairUsbPrinter` menolak dengan pesan jelas bila halaman bukan HTTPS/localhost (WebUSB butuh secure context).
+- **ESC/POS:** `scripts/smoke.ts` memeriksa byte struk dan tiket dapur (init, rata tengah, tebal, karakter non-ASCII dibuang, potong kertas). Pengiriman ke printer fisik tetap belum diuji di lingkungan pengembangan.

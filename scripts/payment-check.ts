@@ -67,6 +67,7 @@ function startMock(): Promise<http.Server> {
             transaction_status: "pending",
             fraud_status: "accept",
             acquirer: "gopay",
+            expire_time: "2030-01-01 00:00:00",
           };
           mockState.set(orderId, payload);
           send(200, {
@@ -79,6 +80,16 @@ function startMock(): Promise<http.Server> {
           return;
         }
         if (p.payment_type === "gopay" || p.payment_type === "shopeepay") {
+          // Aturan dokumentasi Midtrans: gopay & shopeepay wajib berupa objek, shopeepay.callback_url wajib.
+          const ew = p[p.payment_type] as { callback_url?: string; enable_callback?: boolean } | undefined;
+          if (!ew || typeof ew.callback_url !== "string" || !ew.callback_url) {
+            send(400, { status_code: "400", status_message: `${p.payment_type}.callback_url is required`, id: orderId });
+            return;
+          }
+          if (p.payment_type === "gopay" && ew.enable_callback !== true) {
+            send(400, { status_code: "400", status_message: "gopay.enable_callback is required", id: orderId });
+            return;
+          }
           const txId = `tx-${p.payment_type}-${orderId}`;
           const payload: Json = {
             status_code: "201",
@@ -164,6 +175,7 @@ async function startApp(): Promise<ChildProcess> {
       MIDTRANS_SIGNATURE_SECRET_KEY: SIG_KEY,
       MIDTRANS_IS_PRODUCTION: "false",
       MIDTRANS_API_BASE: MOCK_BASE,
+      MIDTRANS_CALLBACK_URL: "https://imbs.test/pos",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -250,6 +262,11 @@ async function main() {
     check("payment PENDING + qrUrl tersimpan", payA?.status === "PENDING" && String(payA?.qrUrl).includes("/qr-v2/"), JSON.stringify(payA));
     const rowA = await prisma.payment.findUniqueOrThrow({ where: { id: payA.id } });
     check("merchantOrderId = orderNo", rowA.merchantOrderId === orderA.orderNo && toNum(rowA.amount) === toNum(orderA.total));
+    check(
+      "expire_time QRIS dari Midtrans tersimpan (WIB → UTC)",
+      rowA.expiryTime?.toISOString() === "2029-12-31T17:00:00.000Z",
+      `expiryTime=${rowA.expiryTime?.toISOString()}`
+    );
     const orderAAfterCharge = await prisma.order.findUniqueOrThrow({ where: { id: orderA.id } });
     check("pesanan tetap UNPAID sebelum lunas", orderAAfterCharge.paymentStatus === "UNPAID");
     check("belum ada jurnal sebelum lunas", (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: orderA.id } })) === 0);
@@ -272,12 +289,26 @@ async function main() {
     const chargeGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderGw.id, method: "GOPAY" });
     const payGw = chargeGw.data.payment as { id: string; status: string; deeplinkUrl: string | null; qrUrl: string | null };
     check("charge GoPay 200 + deeplink tersimpan", chargeGw.status === 200 && payGw?.status === "PENDING" && String(payGw?.deeplinkUrl).includes("/gopay/deeplink/"), JSON.stringify(chargeGw.data).slice(0, 240));
+    const sentGw = mockCharges.get((await prisma.payment.findUniqueOrThrow({ where: { id: payGw.id } })).merchantOrderId!) || {};
+    const gopayObj = sentGw.gopay as { enable_callback?: boolean; callback_url?: string } | undefined;
+    check(
+      "charge GoPay mengirim objek gopay + callback_url",
+      gopayObj?.enable_callback === true && gopayObj?.callback_url === "https://imbs.test/pos",
+      JSON.stringify(gopayObj)
+    );
     const reuseGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderGw.id, method: "GOPAY" });
     check("charge GoPay ulang memakai pembayaran yang sama", reuseGw.status === 200 && reuseGw.data.reused === true && (reuseGw.data.payment as { id: string }).id === payGw.id);
     const orderSp = await createUnpaid(kemang.id, kasir);
     const chargeSp = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderSp.id, method: "SHOPEEPAY" });
-    const paySp = chargeSp.data.payment as { status: string; deeplinkUrl: string | null };
+    const paySp = chargeSp.data.payment as { id: string; status: string; deeplinkUrl: string | null };
     check("charge ShopeePay 200 + deeplink tersimpan", chargeSp.status === 200 && paySp?.status === "PENDING" && String(paySp?.deeplinkUrl).includes("/shopeepay/deeplink/"), JSON.stringify(chargeSp.data).slice(0, 240));
+    const sentSp = mockCharges.get((await prisma.payment.findUniqueOrThrow({ where: { id: paySp.id } })).merchantOrderId!) || {};
+    const spObj = sentSp.shopeepay as { callback_url?: string } | undefined;
+    check(
+      "charge ShopeePay mengirim objek shopeepay.callback_url",
+      spObj?.callback_url === "https://imbs.test/pos",
+      JSON.stringify(spObj)
+    );
     const invalidGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderSp.id, method: "OVO" });
     check("metode gateway tidak didukung ditolak", invalidGw.status === 400, `status ${invalidGw.status}`);
 
