@@ -19,7 +19,7 @@ export default async function PosPage() {
 
   const { start: startOfDay } = todayRangeWib();
 
-  const [categories, menus, tables, promos, customers, vouchers, shift, closedShifts, openOrders, soldGroups, recentPaidOrders] = await Promise.all([
+  const [categories, menus, tables, promos, customers, vouchers, shift, closedShifts, openOrders, soldGroups, recentPaidOrders, staff] = await Promise.all([
     prisma.category.findMany({ orderBy: { sortOrder: "asc" } }),
     prisma.menuItem.findMany({
       where: { isActive: true },
@@ -58,6 +58,11 @@ export default async function PosPage() {
       orderBy: [{ paidAt: "desc" }, { createdAt: "desc" }],
       take: 20,
       select: { id: true, orderNo: true, total: true, paidAt: true },
+    }),
+    prisma.user.findMany({
+      where: { isActive: true, role: { in: ["KASIR", "ADMIN_POS", "SUPER_ADMIN"] }, OR: [{ branchId: branch.id }, { branchId: null }] },
+      select: { id: true, name: true, role: true },
+      orderBy: { name: "asc" },
     }),
   ]);
 
@@ -102,12 +107,14 @@ export default async function PosPage() {
       promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: toNum(p.value), minPurchase: toNum(p.minPurchase), channel: p.channel }))}
       customers={customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, points: c.points, tier: c.tier }))}
       vouchers={vouchers.map((v) => ({ code: v.code, name: v.name, discountType: v.discountType, value: toNum(v.value), customerId: v.customerId }))}
-      shift={shift ? { id: shift.id, openedAt: shift.openedAt.toISOString(), openingCash: toNum(shift.openingCash) } : null}
+      shift={shift ? { id: shift.id, openedAt: shift.openedAt.toISOString(), openingCash: toNum(shift.openingCash), terminal: shift.terminal } : null}
+      staff={staff.map((s) => ({ id: s.id, name: s.name, role: s.role }))}
       closedShifts={closedShifts.map((s) => ({
         id: s.id,
         closedAt: s.closedAt?.toISOString() || null,
         openedAt: s.openedAt.toISOString(),
         user: s.user.name,
+        terminal: s.terminal,
         openingCash: toNum(s.openingCash),
         closingCash: s.closingCash == null ? null : toNum(s.closingCash),
         expectedCash: s.expectedCash == null ? null : toNum(s.expectedCash),

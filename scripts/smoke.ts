@@ -2,7 +2,7 @@
 import { PrismaClient } from "@prisma/client";
 import { calcOrderAmounts, toNum } from "../src/lib/money";
 import { printerErrorMessage } from "../src/lib/escpos-web";
-import { buildBillEscPos, buildKitchenTicketEscPos, buildReceiptEscPos, buildTicketForTarget } from "../src/lib/escpos";
+import { buildBillEscPos, buildKitchenTicketEscPos, buildReceiptEscPos, buildShiftReportEscPos, buildTicketForTarget } from "../src/lib/escpos";
 import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dateKey as wibDateKey } from "../src/lib/time";
@@ -621,6 +621,61 @@ async function main() {
   check("tagihan kedaluwarsa dibatalkan otomatis", expiredOrder.status === "CANCELLED" && (expiredOrder.voidReason || "").includes("Kedaluwarsa") && (await prisma.auditLog.count({ where: { action: "ORDER_AUTO_VOID", entityId: expTarget.id } })) === 1);
   const expJobNoAuth = await api("/api/jobs/expire-orders", "", "POST", {});
   check("job kedaluwarsa tanpa sesi/rahasia ditolak (401)", expJobNoAuth.status === 401, `status ${expJobNoAuth.status}`);
+
+  console.log("12. Rekap shift X/Z: refund tunai, kas keluar, setoran, per metode, serah terima");
+  const shiftOpen = await api("/api/pos/shifts", admin, "POST", { action: "open", branchId: kemang.id, openingCash: 100000, terminal: "POS-SMOKE" });
+  check("buka shift dengan terminal 200", shiftOpen.status === 200 && shiftOpen.data.shift?.terminal === "POS-SMOKE", JSON.stringify(shiftOpen.data).slice(0, 200));
+  const shiftOrder = await api("/api/pos/orders", admin, "POST", {
+    branchId: kemang.id,
+    channel: "TAKEAWAY",
+    items: [{ menuItemId: menuKopi.id, qty: 2 }],
+    payments: [{ method: "CASH", amount: 100000 }],
+    idempotencyKey: `smoke-shift-${Date.now()}`,
+  });
+  check("transaksi tunai untuk shift dibuat", shiftOrder.status === 200 && !!shiftOrder.data.order?.id, JSON.stringify(shiftOrder.data).slice(0, 200));
+  const petty = await api("/api/pos/shifts", admin, "POST", { action: "cash-move", branchId: kemang.id, kind: "OUT", amount: 10000, note: "Smoke beli es" });
+  check("kas keluar kecil shift tercatat", petty.status === 200 && !!petty.data.transaction?.trxNo, JSON.stringify(petty.data).slice(0, 200));
+  const depositRes = await api("/api/pos/shifts", admin, "POST", { action: "deposit", branchId: kemang.id, amount: 50000, note: "Smoke setoran" });
+  check("setoran kas shift tercatat", depositRes.status === 200 && depositRes.data.transaction?.category === "SETORAN_SHIFT");
+  const xReport = await api(`/api/pos/shifts/report?branchId=${kemang.id}&shiftId=${shiftOpen.data.shift.id}`, admin, "GET");
+  const xr = xReport.data.report;
+  check("laporan X memuat penjualan tunai 62.160", xReport.status === 200 && xr?.title === "X" && xr?.cashSales === 62160, JSON.stringify(xr)?.slice(0, 200));
+  check("laporan X mengurangi kas keluar 10.000 & setoran 50.000", xr?.cashOut === 60000 && xr?.expectedCash === 102160, `out=${xr?.cashOut} expected=${xr?.expectedCash}`);
+  check("laporan X memuat rincian per metode & diskon", xr?.payments?.some((p: { method: string; amount: number }) => p.method === "CASH" && p.amount === 62160) && typeof xr?.discounts === "number");
+  const xBytes = buildShiftReportEscPos({
+    title: "X",
+    branchName: "IMBS Kemang",
+    userName: "Rani",
+    openedAtText: "25 Des 2026 10.00",
+    printedAtText: "25 Des 2026 12.00",
+    openingCash: 100000,
+    salesTotal: 62160,
+    paidOrders: 1,
+    discounts: 0,
+    serviceCharge: 0,
+    tax: 6160,
+    voids: 0,
+    voidTotal: 0,
+    cashSales: 62160,
+    cashRefunds: 0,
+    cashIn: 0,
+    cashOut: 60000,
+    expectedCash: 102160,
+    payments: [{ label: "Tunai", amount: 62160, count: 1 }],
+  });
+  const xText = Buffer.from(xBytes).toString("latin1");
+  check("builder ESC/POS laporan X", xText.includes("LAPORAN X SHIFT") && xText.includes("KAS SEHARUSNYA") && xText.includes("102.160") && xBytes.slice(-4).join(",") === "29,86,66,0");
+  const closeShift = await api("/api/pos/shifts", admin, "POST", { action: "close", branchId: kemang.id, closingCash: 102160 });
+  check("tutup shift cocok laci: selisih 0", closeShift.status === 200 && closeShift.data.summary?.difference === 0 && closeShift.data.report?.title === "Z", JSON.stringify(closeShift.data.summary));
+  const zReport = await api(`/api/pos/shifts/report?branchId=${kemang.id}&shiftId=${shiftOpen.data.shift.id}`, admin, "GET");
+  check("laporan Z tersimpan setelah tutup", zReport.status === 200 && zReport.data.report?.title === "Z" && zReport.data.report?.closingCash === 102160);
+  const kasirTarget = await prisma.user.findUniqueOrThrow({ where: { email: "kasir.kemang@imbs.id" } });
+  await prisma.shift.updateMany({ where: { branchId: kemang.id, userId: kasirTarget.id, status: "OPEN" }, data: { status: "CLOSED", closedAt: new Date() } });
+  const handoverOpen = await api("/api/pos/shifts", admin, "POST", { action: "open", branchId: kemang.id, openingCash: 200000, terminal: "POS-HANDOVER" });
+  const handover = await api("/api/pos/shifts", admin, "POST", { action: "handover", branchId: kemang.id, targetUserId: kasirTarget.id, closingCash: 200000 });
+  check("serah terima shift membuka shift kasir tujuan", handoverOpen.status === 200 && handover.status === 200 && handover.data.next?.userId === kasirTarget.id && handover.data.next?.openingCash === 200000 && handover.data.next?.handoverFromId === handoverOpen.data.shift.id, JSON.stringify(handover.data).slice(0, 200));
+  const handoverClosed = await prisma.shift.findUniqueOrThrow({ where: { id: handoverOpen.data.shift.id } });
+  check("shift asal ditutup saat serah terima", handoverClosed.status === "CLOSED" && (await prisma.auditLog.count({ where: { action: "SHIFT_HANDOVER", entityId: handoverClosed.id } })) === 1);
 
   console.log(`\nSelesai: ${passed} lolos, ${failed} gagal`);
   if (failed > 0) process.exitCode = 1;

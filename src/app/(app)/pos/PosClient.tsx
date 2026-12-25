@@ -37,10 +37,12 @@ import { CHANNELS, formatIDR, formatDate, formatTime, PAYMENT_METHODS } from "@/
 import {
   buildBillEscPos,
   buildReceiptEscPos,
+  buildShiftReportEscPos,
   buildTicketForTarget,
   PAPER_WIDTHS,
   PRINT_TARGETS,
   targetItemLabel,
+  type EscShiftReport,
   type PaperWidth,
   type PrintTarget,
 } from "@/lib/escpos";
@@ -71,18 +73,49 @@ type TableData = { id: string; code: string; name: string; capacity: number; are
 type PromoData = { id: string; name: string; type: string; value: number; minPurchase: number; channel: string | null };
 type CustomerData = { id: string; name: string; phone: string; points: number; tier: string };
 type VoucherData = { code: string; name: string; discountType: string; value: number; customerId: string | null };
-type ShiftData = { id: string; openedAt: string; openingCash: number };
+type ShiftData = { id: string; openedAt: string; openingCash: number; terminal?: string | null };
 type ClosedShift = {
   id: string;
   closedAt: string | null;
   openedAt: string;
   user: string;
+  terminal?: string | null;
   openingCash: number;
   closingCash: number | null;
   expectedCash: number | null;
   difference: number | null;
   orderCount: number;
   salesTotal: number;
+};
+type ShiftReportData = {
+  shiftId: string;
+  title: "X" | "Z";
+  branchName: string;
+  userName: string;
+  status: string;
+  terminal: string | null;
+  openedAt: string;
+  closedAt: string | null;
+  printedAt: string;
+  openingCash: number;
+  salesTotal: number;
+  paidOrders: number;
+  discounts: number;
+  serviceCharge: number;
+  tax: number;
+  voids: number;
+  voidTotal: number;
+  refundsTotal: number;
+  cashSales: number;
+  cashRefunds: number;
+  cashIn: number;
+  cashOut: number;
+  expectedCash: number;
+  closingCash: number | null;
+  difference: number | null;
+  handoverFromName: string | null;
+  payments: { method: string; label: string; amount: number; count: number }[];
+  cashMoves: { id: string; kind: "IN" | "OUT"; category: string; amount: number; note: string | null; at: string }[];
 };
 type OpenOrder = {
   id: string;
@@ -152,6 +185,7 @@ type Modal =
   | { type: "shifts" }
   | { type: "split"; order: OpenOrder }
   | { type: "void"; order: OpenOrder }
+  | { type: "x-report" }
   | { type: "refund" }
   | { type: "link" };
 
@@ -190,6 +224,74 @@ function printHtml(title: string, body: string) {
   w.document.close();
   w.focus();
   setTimeout(() => w.print(), 150);
+}
+
+function shiftReportToEsc(r: ShiftReportData): EscShiftReport {
+  return {
+    title: r.title,
+    branchName: r.branchName,
+    userName: r.userName,
+    terminal: r.terminal,
+    openedAtText: formatDate(r.openedAt, true),
+    closedAtText: r.closedAt ? formatDate(r.closedAt, true) : null,
+    printedAtText: formatDate(r.printedAt, true),
+    handoverFromName: r.handoverFromName,
+    openingCash: r.openingCash,
+    salesTotal: r.salesTotal,
+    paidOrders: r.paidOrders,
+    discounts: r.discounts,
+    serviceCharge: r.serviceCharge,
+    tax: r.tax,
+    voids: r.voids,
+    voidTotal: r.voidTotal,
+    cashSales: r.cashSales,
+    cashRefunds: r.cashRefunds,
+    cashIn: r.cashIn,
+    cashOut: r.cashOut,
+    expectedCash: r.expectedCash,
+    closingCash: r.closingCash,
+    difference: r.difference,
+    payments: r.payments,
+    cashMoves: r.cashMoves,
+  };
+}
+
+function shiftReportHtml(r: ShiftReportData) {
+  const row = (label: string, value: string) => `<tr><td>${label}</td><td class="r">${value}</td></tr>`;
+  return `<h1>${r.branchName}</h1><div class="muted">Laporan ${r.title} shift · ${r.userName}${r.terminal ? ` · ${r.terminal}` : ""}</div><div class="line"></div>
+    <table>
+      ${row("Buka", formatDate(r.openedAt, true))}
+      ${row("Tutup", r.closedAt ? formatDate(r.closedAt, true) : "(masih terbuka)")}
+      ${r.handoverFromName ? row("Serah terima dari", r.handoverFromName) : ""}
+      ${row("Transaksi", String(r.paidOrders))}
+      ${row("Penjualan", formatIDR(r.salesTotal))}
+      ${row("Diskon", `-${formatIDR(r.discounts)}`)}
+      ${row("Service", formatIDR(r.serviceCharge))}
+      ${row("PPN", formatIDR(r.tax))}
+    </table><div class="line"></div>
+    <table>${r.payments.length ? r.payments.map((p) => row(`${p.label} (${p.count})`, formatIDR(p.amount))).join("") : row("Pembayaran", "-")}</table>
+    <div class="line"></div><table>
+      ${row("Kas awal", formatIDR(r.openingCash))}
+      ${row("Tunai masuk", formatIDR(r.cashSales))}
+      ${r.cashRefunds ? row("Refund tunai", `-${formatIDR(r.cashRefunds)}`) : ""}
+      ${r.cashMoves.map((m) => row(`${m.kind === "IN" ? "Kas masuk" : "Kas keluar"} ${m.category}`, `${m.kind === "IN" ? "+" : "-"}${formatIDR(m.amount)}`)).join("")}
+      <tr><td><b>Kas seharusnya</b></td><td class="r"><b>${formatIDR(r.expectedCash)}</b></td></tr>
+      ${r.closingCash != null ? row("Kas dihitung", formatIDR(r.closingCash)) : ""}
+      ${r.difference != null ? row("Selisih", formatIDR(r.difference)) : ""}
+      ${row("Void", `${r.voids}x (${formatIDR(r.voidTotal)})`)}
+    </table>`;
+}
+
+async function outputShiftReport(report: ShiftReportData, width: PaperWidth) {
+  if (hasUsbPrinter()) {
+    try {
+      await sendEscPos(buildShiftReportEscPos(shiftReportToEsc(report), width));
+      return;
+    } catch {
+      /* kembali ke dialog cetak */
+    }
+  }
+  printHtml(`Laporan ${report.title} shift`, shiftReportHtml(report));
 }
 
 type PrintableOrder = {
@@ -256,9 +358,11 @@ export default function PosClient({
   openOrders,
   gateway,
   recentPaidOrders,
+  staff,
 }: {
   branch: { id: string; name: string; code: string; taxRate: number; serviceRate: number };
   user: { id: string; name: string; role: string };
+  staff: { id: string; name: string; role: string }[];
   catalog: CatalogCategory[];
   tables: TableData[];
   promos: PromoData[];
@@ -706,9 +810,14 @@ export default function PosClient({
             <Receipt size={15} weight="light" /> Refund
           </button>
           {shift ? (
-            <button onClick={() => setModal({ type: "shift-close" })} className="btn btn-soft btn-sm">
-              <StopCircle size={15} weight="light" /> Tutup shift
-            </button>
+            <>
+              <button onClick={() => setModal({ type: "x-report" })} className="btn btn-ghost btn-sm">
+                <Receipt size={15} weight="light" /> Laporan X
+              </button>
+              <button onClick={() => setModal({ type: "shift-close" })} className="btn btn-soft btn-sm">
+                <StopCircle size={15} weight="light" /> Tutup shift
+              </button>
+            </>
           ) : (
             <button onClick={() => setModal({ type: "shift-open" })} className="btn btn-sun btn-sm">
               <PlayCircle size={15} weight="light" /> Buka shift
@@ -1109,6 +1218,7 @@ export default function PosClient({
         <ShiftCloseModal
           shift={shift}
           branchId={branch.id}
+          paperWidth={paperWidth}
           onClose={() => setModal({ type: "none" })}
           onDone={() => {
             setModal({ type: "none" });
@@ -1117,7 +1227,22 @@ export default function PosClient({
           notify={notify}
         />
       )}
-      {modal.type === "shifts" && <ShiftHistoryModal shifts={closedShifts} branchName={branch.name} onClose={() => setModal({ type: "none" })} />}
+      {modal.type === "x-report" && shift && (
+        <XReportModal
+          shift={shift}
+          branchId={branch.id}
+          staff={staff}
+          currentUserId={user.id}
+          paperWidth={paperWidth}
+          notify={notify}
+          onClose={() => setModal({ type: "none" })}
+          onShiftChanged={() => {
+            setModal({ type: "none" });
+            router.refresh();
+          }}
+        />
+      )}
+      {modal.type === "shifts" && <ShiftHistoryModal shifts={closedShifts} branchName={branch.name} branchId={branch.id} paperWidth={paperWidth} onClose={() => setModal({ type: "none" })} />}
       {modal.type === "refund" && (
         <RefundModal
           orders={recentPaidOrders}
@@ -2021,10 +2146,15 @@ function RefundModal({
 
 function ShiftOpenModal({ branchId, onClose, onDone, notify }: { branchId: string; onClose: () => void; onDone: () => void; notify: (k: "ok" | "err", m: string) => void }) {
   const [openingCash, setOpeningCash] = useState("1000000");
+  const [terminal, setTerminal] = useState("POS-1");
   const [busy, setBusy] = useState(false);
   async function submit() {
     setBusy(true);
-    const res = await fetch("/api/pos/shifts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "open", branchId, openingCash: Number(openingCash) || 0 }) });
+    const res = await fetch("/api/pos/shifts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "open", branchId, openingCash: Number(openingCash) || 0, terminal }),
+    });
     const data = await res.json();
     setBusy(false);
     if (!res.ok) return notify("err", data.error || "Gagal membuka shift");
@@ -2034,11 +2164,17 @@ function ShiftOpenModal({ branchId, onClose, onDone, notify }: { branchId: strin
   return (
     <Overlay onClose={onClose}>
       <h3 className="display text-xl font-semibold">Buka shift</h3>
-      <p className="mt-1 text-xs text-ink/50">Catat kas awal di laci kasir. Penjualan tunai selama shift akan dihitung saat tutup shift.</p>
-      <label className="mt-4 block">
-        <span className="field-label">Kas awal (Rp)</span>
-        <input type="number" className="input num" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} />
-      </label>
+      <p className="mt-1 text-xs text-ink/50">Catat kas awal di laci kasir. Penjualan tunai, refund, dan kas keluar selama shift dihitung saat tutup shift.</p>
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <label>
+          <span className="field-label">Kas awal (Rp)</span>
+          <input type="number" className="input num" value={openingCash} onChange={(e) => setOpeningCash(e.target.value)} />
+        </label>
+        <label>
+          <span className="field-label">Terminal / laci</span>
+          <input className="input" value={terminal} onChange={(e) => setTerminal(e.target.value)} placeholder="POS-1 / Laci Kasir" />
+        </label>
+      </div>
       <div className="mt-4 grid grid-cols-2 gap-2">
         <button onClick={onClose} className="btn btn-soft">
           Batal
@@ -2051,11 +2187,11 @@ function ShiftOpenModal({ branchId, onClose, onDone, notify }: { branchId: strin
   );
 }
 
-function ShiftCloseModal({ shift, branchId, onClose, onDone, notify }: { shift: ShiftData; branchId: string; onClose: () => void; onDone: () => void; notify: (k: "ok" | "err", m: string) => void }) {
+function ShiftCloseModal({ shift, branchId, paperWidth, onClose, onDone, notify }: { shift: ShiftData; branchId: string; paperWidth: PaperWidth; onClose: () => void; onDone: () => void; notify: (k: "ok" | "err", m: string) => void }) {
   const [closingCash, setClosingCash] = useState("");
   const [notes, setNotes] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ summary: { orders: number; cashSales: number; expectedCash: number; difference: number } } | null>(null);
+  const [result, setResult] = useState<{ summary: { orders: number; cashSales: number; expectedCash: number; difference: number }; report?: ShiftReportData } | null>(null);
 
   async function submit() {
     setBusy(true);
@@ -2069,34 +2205,34 @@ function ShiftCloseModal({ shift, branchId, onClose, onDone, notify }: { shift: 
 
   if (result) {
     const s = result.summary;
+    const r = result.report;
     return (
       <Overlay onClose={onDone}>
-        <h3 className="display text-xl font-semibold">Rekap tutup shift</h3>
+        <h3 className="display text-xl font-semibold">Rekap tutup shift (Z)</h3>
         <div className="mt-4 space-y-2 rounded-2xl bg-violet-soft/50 p-4 text-sm">
-          <div className="flex justify-between">
-            <span className="text-ink/55">Transaksi dibayar</span>
-            <span className="num font-semibold">{s.orders}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-ink/55">Penjualan tunai</span>
-            <span className="num font-semibold">{formatIDR(s.cashSales)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-ink/55">Kas seharusnya</span>
-            <span className="num font-semibold">{formatIDR(s.expectedCash)}</span>
-          </div>
-          <div className="flex justify-between">
-            <span className="text-ink/55">Kas dihitung</span>
-            <span className="num font-semibold">{formatIDR(Number(closingCash) || 0)}</span>
-          </div>
+          <div className="flex justify-between"><span className="text-ink/55">Transaksi dibayar</span><span className="num font-semibold">{s.orders}</span></div>
+          <div className="flex justify-between"><span className="text-ink/55">Penjualan</span><span className="num font-semibold">{formatIDR(r?.salesTotal ?? s.cashSales)}</span></div>
+          <div className="flex justify-between"><span className="text-ink/55">Tunai masuk</span><span className="num font-semibold">{formatIDR(s.cashSales)}</span></div>
+          {(r?.cashRefunds || 0) > 0 && <div className="flex justify-between"><span className="text-ink/55">Refund tunai</span><span className="num font-semibold">−{formatIDR(r?.cashRefunds || 0)}</span></div>}
+          {(r?.cashIn || 0) > 0 && <div className="flex justify-between"><span className="text-ink/55">Kas masuk lain</span><span className="num font-semibold">+{formatIDR(r?.cashIn || 0)}</span></div>}
+          {(r?.cashOut || 0) > 0 && <div className="flex justify-between"><span className="text-ink/55">Kas keluar / setoran</span><span className="num font-semibold">−{formatIDR(r?.cashOut || 0)}</span></div>}
+          <div className="flex justify-between"><span className="text-ink/55">Kas seharusnya</span><span className="num font-semibold">{formatIDR(s.expectedCash)}</span></div>
+          <div className="flex justify-between"><span className="text-ink/55">Kas dihitung</span><span className="num font-semibold">{formatIDR(Number(closingCash) || 0)}</span></div>
           <div className={`flex justify-between border-t border-violet/10 pt-2 font-semibold ${s.difference < 0 ? "text-coral" : s.difference > 0 ? "text-olive" : "text-mint"}`}>
             <span>Selisih</span>
             <span className="num">{formatIDR(s.difference)}</span>
           </div>
         </div>
-        <button onClick={onDone} className="btn btn-sun mt-4 w-full">
-          Selesai
-        </button>
+        {r && r.payments.length > 0 && (
+          <div className="mt-3 rounded-2xl border border-violet/8 p-3 text-[11px] text-ink/60">
+            <p className="mb-1 font-semibold text-ink/70">Rincian per metode bayar</p>
+            {r.payments.map((p) => (
+              <div key={p.method} className="flex justify-between"><span>{p.label} ({p.count}x)</span><span className="num">{formatIDR(p.amount)}</span></div>
+            ))}
+          </div>
+        )}
+        {r && <button onClick={() => void outputShiftReport(r, paperWidth)} className="btn btn-soft mt-3 w-full"><Printer size={14} weight="light" /> Cetak laporan Z</button>}
+        <button onClick={onDone} className="btn btn-sun mt-2 w-full">Selesai</button>
       </Overlay>
     );
   }
@@ -2105,7 +2241,7 @@ function ShiftCloseModal({ shift, branchId, onClose, onDone, notify }: { shift: 
     <Overlay onClose={onClose}>
       <h3 className="display text-xl font-semibold">Tutup shift</h3>
       <p className="mt-1 text-xs text-ink/50">
-        Dibuka {formatTime(shift.openedAt)} · kas awal {formatIDR(shift.openingCash)}. Masukkan jumlah uang tunai fisik di laci.
+        Dibuka {formatTime(shift.openedAt)} · kas awal {formatIDR(shift.openingCash)}{shift.terminal ? ` · ${shift.terminal}` : ""}. Masukkan jumlah uang tunai fisik di laci.
       </p>
       <label className="mt-4 block">
         <span className="field-label">Kas dihitung (Rp)</span>
@@ -2127,11 +2263,21 @@ function ShiftCloseModal({ shift, branchId, onClose, onDone, notify }: { shift: 
   );
 }
 
-function ShiftHistoryModal({ shifts, branchName, onClose }: { shifts: ClosedShift[]; branchName: string; onClose: () => void }) {
-  function printRecap(s: ClosedShift) {
+function ShiftHistoryModal({ shifts, branchName, branchId, paperWidth, onClose }: { shifts: ClosedShift[]; branchName: string; branchId: string; paperWidth: PaperWidth; onClose: () => void }) {
+  async function printRecap(s: ClosedShift) {
+    try {
+      const res = await fetch(`/api/pos/shifts/report?branchId=${encodeURIComponent(branchId)}&shiftId=${encodeURIComponent(s.id)}`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.report) {
+        await outputShiftReport(data.report as ShiftReportData, paperWidth);
+        return;
+      }
+    } catch {
+      /* pakai ringkasan lokal */
+    }
     printHtml(
       `Rekap shift ${formatDate(s.closedAt || s.openedAt)}`,
-      `<h1>${branchName}</h1><div class="muted">Rekap shift ${s.user}</div><div class="line"></div>
+      `<h1>${branchName}</h1><div class="muted">Rekap shift ${s.user}${s.terminal ? ` · ${s.terminal}` : ""}</div><div class="line"></div>
       <table>
         <tr><td>Buka</td><td class="r">${formatDate(s.openedAt, true)}</td></tr>
         <tr><td>Tutup</td><td class="r">${s.closedAt ? formatDate(s.closedAt, true) : "-"}</td></tr>
@@ -2149,7 +2295,7 @@ function ShiftHistoryModal({ shifts, branchName, onClose }: { shifts: ClosedShif
       <div className="mb-4 flex items-start justify-between">
         <div>
           <h3 className="display text-xl font-semibold">Riwayat shift</h3>
-          <p className="mt-1 text-xs text-ink/50">Shift tertutup terakhir di {branchName}. Cetak ulang rekap kapan saja.</p>
+          <p className="mt-1 text-xs text-ink/50">Shift tertutup terakhir di {branchName}. Cetak ulang laporan Z kapan saja.</p>
         </div>
         <button aria-label="Tutup" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-soft text-violet">
           <X size={15} weight="bold" />
@@ -2164,20 +2310,208 @@ function ShiftHistoryModal({ shifts, branchName, onClose }: { shifts: ClosedShif
               <div>
                 <p className="text-sm font-semibold">{s.closedAt ? formatDate(s.closedAt, true) : "-"}</p>
                 <p className="text-[11px] text-ink/50">
-                  {s.user} · {s.orderCount} transaksi · penjualan {formatIDR(s.salesTotal)}
+                  {s.user}{s.terminal ? ` · ${s.terminal}` : ""} · {s.orderCount} transaksi · penjualan {formatIDR(s.salesTotal)}
                 </p>
                 <p className="num mt-1 text-[11px] text-ink/60">
                   Kas awal {formatIDR(s.openingCash)} · seharusnya {formatIDR(s.expectedCash || 0)} · dihitung {formatIDR(s.closingCash || 0)} · selisih{" "}
                   <span className={(s.difference || 0) < 0 ? "font-semibold text-coral" : "font-semibold text-mint"}>{formatIDR(s.difference || 0)}</span>
                 </p>
               </div>
-              <button onClick={() => printRecap(s)} className="btn btn-soft btn-sm shrink-0">
-                <Printer size={14} weight="light" /> Cetak rekap
+              <button onClick={() => void printRecap(s)} className="btn btn-soft btn-sm shrink-0">
+                <Printer size={14} weight="light" /> Cetak laporan Z
               </button>
             </div>
           ))}
         </div>
       )}
+    </Overlay>
+  );
+}
+
+function XReportModal({
+  shift,
+  branchId,
+  staff,
+  currentUserId,
+  paperWidth,
+  notify,
+  onClose,
+  onShiftChanged,
+}: {
+  shift: ShiftData;
+  branchId: string;
+  staff: { id: string; name: string; role: string }[];
+  currentUserId: string;
+  paperWidth: PaperWidth;
+  notify: (k: "ok" | "err", m: string) => void;
+  onClose: () => void;
+  onShiftChanged: () => void;
+}) {
+  const [report, setReport] = useState<ShiftReportData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [moveKind, setMoveKind] = useState<"IN" | "OUT">("OUT");
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [isDeposit, setIsDeposit] = useState(false);
+  const [targetUserId, setTargetUserId] = useState("");
+  const [handoverCash, setHandoverCash] = useState("");
+
+  const load = async () => {
+    try {
+      const res = await fetch(`/api/pos/shifts/report?branchId=${encodeURIComponent(branchId)}&shiftId=${encodeURIComponent(shift.id)}`, { cache: "no-store" });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "Gagal memuat laporan shift");
+        return;
+      }
+      setReport(data.report as ShiftReportData);
+      setError(null);
+    } catch {
+      setError("Tidak dapat terhubung ke server");
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shift.id]);
+
+  async function postShift(body: Record<string, unknown>, okMsg: string, done?: () => void) {
+    setBusy(true);
+    setError(null);
+    const res = await fetch("/api/pos/shifts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ branchId, ...body }) });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) {
+      setError(data.error || "Gagal memproses");
+      return;
+    }
+    notify("ok", okMsg);
+    setAmount("");
+    setNote("");
+    setHandoverCash("");
+    if (done) done();
+    else void load();
+  }
+
+  async function submitCashMove() {
+    if (!amount || Number(amount) <= 0) return setError("Jumlah kas harus lebih dari 0");
+    await postShift(
+      isDeposit ? { action: "deposit", amount: Number(amount), note } : { action: "cash-move", kind: moveKind, amount: Number(amount), note },
+      isDeposit ? "Setoran kas dicatat" : "Kas shift diperbarui"
+    );
+    setIsDeposit(false);
+  }
+
+  async function submitHandover() {
+    if (!targetUserId) return setError("Pilih kasir tujuan serah terima");
+    await postShift(
+      { action: "handover", targetUserId, ...(handoverCash !== "" ? { closingCash: Number(handoverCash) } : {}) },
+      "Shift diserahkan; kasir tujuan sudah bisa mulai",
+      onShiftChanged
+    );
+  }
+
+  return (
+    <Overlay onClose={onClose} wide>
+      <div className="mb-4 flex items-start justify-between gap-3">
+        <div>
+          <h3 className="display text-xl font-semibold">Laporan X (shift terbuka)</h3>
+          <p className="mt-1 text-xs text-ink/50">
+            {report ? `${report.userName}${report.terminal ? ` · ${report.terminal}` : ""} · buka ${formatDate(report.openedAt, true)}` : "Memuat rekap…"}
+          </p>
+        </div>
+        <button aria-label="Tutup" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-soft text-violet">
+          <X size={15} weight="bold" />
+        </button>
+      </div>
+
+      {error && <p role="alert" className="mb-3 rounded-xl bg-[#fbeceb] px-3 py-2 text-xs font-medium text-coral">{error}</p>}
+
+      {report && (
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="space-y-2 rounded-2xl bg-violet-soft/50 p-4 text-xs">
+            <div className="flex justify-between"><span className="text-ink/55">Transaksi</span><span className="num font-semibold">{report.paidOrders}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Penjualan</span><span className="num font-semibold">{formatIDR(report.salesTotal)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Diskon</span><span className="num">−{formatIDR(report.discounts)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Void</span><span className="num">{report.voids}x · {formatIDR(report.voidTotal)}</span></div>
+            <div className="flex justify-between border-t border-violet/10 pt-2"><span className="text-ink/55">Kas awal</span><span className="num">{formatIDR(report.openingCash)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Tunai masuk</span><span className="num">+{formatIDR(report.cashSales)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Refund tunai</span><span className="num">−{formatIDR(report.cashRefunds)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Kas masuk lain</span><span className="num">+{formatIDR(report.cashIn)}</span></div>
+            <div className="flex justify-between"><span className="text-ink/55">Kas keluar / setoran</span><span className="num">−{formatIDR(report.cashOut)}</span></div>
+            <div className="flex justify-between border-t border-violet/10 pt-2 text-sm font-semibold"><span>Kas seharusnya</span><span className="num text-violet">{formatIDR(report.expectedCash)}</span></div>
+            {report.payments.length > 0 && (
+              <div className="border-t border-violet/10 pt-2">
+                <p className="mb-1 font-semibold text-ink/70">Per metode bayar</p>
+                {report.payments.map((p) => (
+                  <div key={p.method} className="flex justify-between"><span>{p.label} ({p.count}x)</span><span className="num">{formatIDR(p.amount)}</span></div>
+                ))}
+              </div>
+            )}
+            {report.cashMoves.length > 0 && (
+              <div className="border-t border-violet/10 pt-2">
+                <p className="mb-1 font-semibold text-ink/70">Kas keluar/masuk</p>
+                {report.cashMoves.map((m) => (
+                  <div key={m.id} className="flex justify-between gap-2"><span className="truncate">{m.kind === "IN" ? "+" : "−"} {m.category}{m.note ? ` · ${m.note}` : ""}</span><span className="num">{formatIDR(m.amount)}</span></div>
+                ))}
+              </div>
+            )}
+            <button onClick={() => void outputShiftReport(report, paperWidth)} className="btn btn-soft btn-sm mt-2 w-full">
+              <Printer size={14} weight="light" /> Cetak laporan X
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <div className="rounded-2xl border border-violet/8 p-3.5">
+              <p className="text-xs font-semibold">Kas masuk / keluar & setoran</p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <label>
+                  <span className="field-label">Jenis</span>
+                  <select className="select !py-1.5 !text-xs" value={isDeposit ? "DEPOSIT" : moveKind} onChange={(e) => { if (e.target.value === "DEPOSIT") { setIsDeposit(true); setMoveKind("OUT"); } else { setIsDeposit(false); setMoveKind(e.target.value as "IN" | "OUT"); } }}>
+                    <option value="OUT">Kas keluar kecil</option>
+                    <option value="IN">Kas masuk</option>
+                    <option value="DEPOSIT">Setoran ke bank</option>
+                  </select>
+                </label>
+                <label>
+                  <span className="field-label">Jumlah (Rp)</span>
+                  <input type="number" min={0} className="input num !py-1.5 !text-xs" value={amount} onChange={(e) => setAmount(e.target.value)} />
+                </label>
+              </div>
+              <label className="mt-2 block">
+                <span className="field-label">Catatan</span>
+                <input className="input !py-1.5 !text-xs" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Contoh: beli es batu / setoran BCA" />
+              </label>
+              <button onClick={submitCashMove} disabled={busy} className="btn btn-soft btn-sm mt-2 w-full">{busy ? "Memproses…" : isDeposit ? "Catat setoran" : "Simpan kas"}</button>
+            </div>
+
+            {staff.filter((s) => s.id !== currentUserId).length > 0 && (
+              <div className="rounded-2xl border border-violet/8 p-3.5">
+                <p className="text-xs font-semibold">Serah terima shift ke kasir lain</p>
+                <p className="mt-1 text-[11px] text-ink/50">Shift Anda ditutup dan kasir tujuan langsung membuka shift dengan kas akhir yang sama.</p>
+                <label className="mt-2 block">
+                  <span className="field-label">Kasir tujuan</span>
+                  <select className="select !py-1.5 !text-xs" value={targetUserId} onChange={(e) => setTargetUserId(e.target.value)}>
+                    <option value="">Pilih kasir…</option>
+                    {staff.filter((s) => s.id !== currentUserId).map((s) => (
+                      <option key={s.id} value={s.id}>{s.name}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="mt-2 block">
+                  <span className="field-label">Kas dihitung saat serah terima (opsional)</span>
+                  <input type="number" min={0} className="input num !py-1.5 !text-xs" value={handoverCash} onChange={(e) => setHandoverCash(e.target.value)} placeholder={`Otomatis: ${formatIDR(report.expectedCash)}`} />
+                </label>
+                <button onClick={submitHandover} disabled={busy || !targetUserId} className="btn btn-sun btn-sm mt-2 w-full">{busy ? "Memproses…" : "Serahkan shift"}</button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <button onClick={onClose} className="btn btn-ghost mt-4 w-full">Tutup</button>
     </Overlay>
   );
 }

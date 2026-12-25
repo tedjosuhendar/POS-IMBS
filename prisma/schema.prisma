@@ -215,6 +215,8 @@ model Shift {
   expectedCash Decimal? @db.Decimal(18, 2)
   difference   Decimal? @db.Decimal(18, 2)
   status       String    @default("OPEN") // OPEN | CLOSED
+  terminal     String? // nama terminal/POS perangkat kasir
+  handoverFromId String? // shift sebelumnya bila serah terima antar kasir
   openedAt     DateTime  @default(now())
   closedAt     DateTime?
   notes        String?

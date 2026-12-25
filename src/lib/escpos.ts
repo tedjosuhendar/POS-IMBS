@@ -217,6 +217,74 @@ export type EscBill = {
   footer?: string;
 };
 
+export type EscShiftReport = {
+  title: "X" | "Z";
+  branchName: string;
+  userName: string;
+  terminal?: string | null;
+  openedAtText: string;
+  closedAtText?: string | null;
+  printedAtText: string;
+  handoverFromName?: string | null;
+  openingCash: number;
+  salesTotal: number;
+  paidOrders: number;
+  discounts: number;
+  serviceCharge: number;
+  tax: number;
+  voids: number;
+  voidTotal: number;
+  cashSales: number;
+  cashRefunds: number;
+  cashIn: number;
+  cashOut: number;
+  expectedCash: number;
+  closingCash?: number | null;
+  difference?: number | null;
+  payments: { label: string; amount: number; count?: number }[];
+  cashMoves?: { kind: "IN" | "OUT"; category: string; amount: number; note?: string | null }[];
+  footer?: string;
+};
+
+/** Laporan X (shift terbuka) atau Z (shift tertutup) untuk printer termal. */
+export function buildShiftReportEscPos(r: EscShiftReport, width: PaperWidth = 32) {
+  const b = new EscPosBuilder(width);
+  b.align("center").bold(true).double(true).line(`LAPORAN ${r.title} SHIFT`).double(false).bold(false);
+  b.line(r.branchName).rule().align("left");
+  b.line(`Kasir: ${r.userName}`);
+  if (r.terminal) b.line(`Terminal: ${r.terminal}`);
+  if (r.handoverFromName) b.line(`Serah terima dari: ${r.handoverFromName}`);
+  b.line(`Buka: ${r.openedAtText}`);
+  b.line(`Tutup: ${r.closedAtText || "(masih terbuka)"}`);
+  b.line(`Cetak: ${r.printedAtText}`).rule();
+  b.row("Transaksi", String(r.paidOrders));
+  b.row("Penjualan", rp(r.salesTotal));
+  b.row("Diskon", `-${rp(r.discounts)}`);
+  b.row("Service", rp(r.serviceCharge));
+  b.row("PPN", rp(r.tax));
+  b.rule();
+  if (r.payments.length === 0) b.line("Belum ada pembayaran");
+  for (const p of r.payments) b.row(`${p.label}${p.count ? ` (${p.count})` : ""}`, rp(p.amount));
+  b.rule();
+  b.row("Kas awal", rp(r.openingCash));
+  b.row("Tunai masuk", rp(r.cashSales));
+  if (r.cashRefunds) b.row("Refund tunai", `-${rp(r.cashRefunds)}`);
+  for (const m of r.cashMoves || []) {
+    b.row(`${m.kind === "IN" ? "Kas masuk" : "Kas keluar"} ${m.category}`, `${m.kind === "IN" ? "+" : "-"}${rp(m.amount)}`);
+  }
+  if (r.cashIn && !(r.cashMoves || []).length) b.row("Kas masuk lain", rp(r.cashIn));
+  if (r.cashOut && !(r.cashMoves || []).length) b.row("Kas keluar lain", `-${rp(r.cashOut)}`);
+  b.bold(true).row("KAS SEHARUSNYA", rp(r.expectedCash)).bold(false);
+  if (r.closingCash != null) {
+    b.row("Kas dihitung", rp(r.closingCash));
+    b.bold(true).row("Selisih", rp(r.difference || 0)).bold(false);
+  }
+  b.rule();
+  b.row("Void", `${r.voids}x (${rp(r.voidTotal)})`);
+  b.align("center").line(r.footer || (r.title === "X" ? "Laporan sementara - shift belum ditutup" : "Simpan sebagai bukti tutup shift")).feed(2).cut();
+  return b.build();
+}
+
 /** Bill untuk pelanggan (belum termasuk pembayaran). */
 export function buildBillEscPos(bill: EscBill, width: PaperWidth = 32) {
   const b = new EscPosBuilder(width);
