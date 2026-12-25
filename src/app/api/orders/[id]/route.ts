@@ -1,7 +1,9 @@
 import { prisma } from "@/lib/prisma";
-import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
+import { assertBranch, errorResponse, fail, guard, ok, str } from "@/lib/api";
 import { can } from "@/lib/access";
-import { cancelProviderAttempts, markPendingCancelled } from "@/lib/gateway";
+import { cancelProviderAttempts } from "@/lib/gateway";
+import { findManagerByPin } from "@/lib/approval";
+import { voidUnpaidOrder } from "@/lib/void-order";
 
 const VALID_STATUS = ["PENDING", "PREPARING", "READY", "COMPLETED", "CANCELLED"];
 const ACTIVE = ["PENDING", "PREPARING", "READY"];
@@ -13,6 +15,31 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     const { id } = await ctx.params;
     const body = await req.json();
     let cancelledIds: string[] = [];
+
+    const existing = await prisma.order.findUnique({ where: { id } });
+    if (!existing) throw new Error("Pesanan tidak ditemukan");
+    assertBranch(user, existing.branchId);
+
+    // Pembatalan (void) wajib alasan dan PIN manajer; gunakan endpoint /void untuk alur lengkap.
+    if (body.status !== undefined && str(body.status) === "CANCELLED") {
+      const reason = str(body.reason);
+      const pin = str(body.managerPin);
+      if (!reason) throw new Error("Alasan pembatalan wajib diisi");
+      if (!/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit)");
+      const approver = await findManagerByPin(prisma, pin, existing.branchId);
+      if (!approver) return fail("PIN manajer tidak valid untuk cabang ini", 403);
+      const res = await prisma.$transaction(
+        (tx) =>
+          voidUnpaidOrder(tx, {
+            orderId: id,
+            reason,
+            actor: { id: user.id, name: user.name, approverId: approver.id, approverName: approver.name },
+          }),
+        { timeout: 20000 }
+      );
+      void cancelProviderAttempts(res.cancelledIds);
+      return ok({ order: res.order, voided: true });
+    }
 
     const result = await prisma.$transaction(async (tx) => {
       const order = await tx.order.findUnique({ where: { id } });
@@ -56,10 +83,6 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
             const others = await tx.order.count({ where: { tableId, id: { not: order.id }, status: { in: ACTIVE } } });
             if (others === 0) await tx.diningTable.update({ where: { id: tableId }, data: { status: "AVAILABLE" } });
           }
-        }
-        if (status === "CANCELLED") {
-          // Batalkan percobaan QRIS/VA yang belum dibayar agar tidak ada pembayaran nyasar.
-          cancelledIds = await markPendingCancelled(tx, order.id);
         }
       }
 

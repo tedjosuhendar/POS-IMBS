@@ -151,6 +151,7 @@ type Modal =
   | { type: "shift-close" }
   | { type: "shifts" }
   | { type: "split"; order: OpenOrder }
+  | { type: "void"; order: OpenOrder }
   | { type: "refund" }
   | { type: "link" };
 
@@ -877,6 +878,7 @@ export default function PosClient({
                     tables={tables}
                     onPay={() => setModal({ type: "pay", target: { kind: "order", order: o } })}
                     onSplit={() => setModal({ type: "split", order: o })}
+                    onVoid={() => setModal({ type: "void", order: o })}
                     onPrint={(target) => void printOpenOrder(o, target)}
                     onMove={async (newTableId) => {
                       const res = await fetch(`/api/orders/${o.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tableId: newTableId }) });
@@ -1128,6 +1130,18 @@ export default function PosClient({
           onError={(msg) => notify("err", msg)}
         />
       )}
+      {modal.type === "void" && (
+        <VoidOrderModal
+          order={modal.order}
+          onClose={() => setModal({ type: "none" })}
+          onDone={(msg) => {
+            setModal({ type: "none" });
+            notify("ok", msg);
+            router.refresh();
+          }}
+          onError={(msg) => notify("err", msg)}
+        />
+      )}
       {modal.type === "split" && (
         <SplitModal
           order={modal.order}
@@ -1182,6 +1196,7 @@ function OpenOrderCard({
   tables,
   onPay,
   onSplit,
+  onVoid,
   onPrint,
   onMove,
 }: {
@@ -1189,6 +1204,7 @@ function OpenOrderCard({
   tables: TableData[];
   onPay: () => void;
   onSplit: () => void;
+  onVoid: () => void;
   onPrint: (target: PrintTarget) => void;
   onMove: (tableId: string) => void;
 }) {
@@ -1228,6 +1244,9 @@ function OpenOrderCard({
       <div className="mt-3 flex items-center justify-between border-t border-violet/8 pt-3">
         <span className="num text-sm font-semibold text-violet">{formatIDR(order.total)}</span>
         <div className="flex gap-1.5">
+          <button onClick={onVoid} className="btn btn-ghost btn-sm text-coral">
+            Void
+          </button>
           <button onClick={onSplit} className="btn btn-ghost btn-sm">
             <Scissors size={13} weight="light" /> Pisah
           </button>
@@ -2159,6 +2178,50 @@ function ShiftHistoryModal({ shifts, branchName, onClose }: { shifts: ClosedShif
           ))}
         </div>
       )}
+    </Overlay>
+  );
+}
+
+function VoidOrderModal({ order, onClose, onDone, onError }: { order: OpenOrder; onClose: () => void; onDone: (msg: string) => void; onError: (msg: string) => void }) {
+  const [reason, setReason] = useState("");
+  const [pin, setPin] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit() {
+    if (!reason.trim()) return onError("Alasan pembatalan wajib diisi");
+    if (!/^\d{4}$/.test(pin)) return onError("PIN manajer wajib 4 digit");
+    setBusy(true);
+    const res = await fetch(`/api/orders/${order.id}/void`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason, managerPin: pin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusy(false);
+    if (!res.ok) return onError(data.error || "Gagal membatalkan pesanan");
+    onDone(`Tagihan ${order.orderNo} dibatalkan. Stok bahan dikembalikan ${formatIDR(data.restockCost || 0)}`);
+  }
+
+  return (
+    <Overlay onClose={onClose}>
+      <h3 className="display text-xl font-semibold">Void tagihan {order.orderNo}</h3>
+      <p className="mt-1 text-xs leading-relaxed text-ink/50">
+        Hanya untuk tagihan belum dibayar. Stok bahan (termasuk isi paket) dikembalikan, meja dilepas, dan QRIS/VA pending dibatalkan. Butuh PIN manajer.
+      </p>
+      <div className="mt-4 space-y-3">
+        <label className="block">
+          <span className="field-label">Alasan pembatalan</span>
+          <input className="input !py-2 !text-xs" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Contoh: tamu batal / salah input" />
+        </label>
+        <label className="block">
+          <span className="field-label">PIN manajer</span>
+          <input className="input num !py-2 !text-xs" type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="4 digit" />
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <button onClick={onClose} className="btn btn-soft">Batal</button>
+          <button onClick={submit} disabled={busy} className="btn btn-danger">{busy ? "Memproses…" : "Void tagihan"}</button>
+        </div>
+      </div>
     </Overlay>
   );
 }

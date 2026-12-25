@@ -257,9 +257,15 @@ model Order {
   fraudNote       String?
   idempotencyKey  String?   @unique
   createdAt       DateTime  @default(now())
+
+  @@index([expireAt])
   paidAt          DateTime?
   refundedAt      DateTime?
   refundTotal     Decimal @db.Decimal(18, 2)     @default(0)
+  expireAt        DateTime? // batas waktu bayar untuk tagihan belum lunas (auto-void)
+  voidReason      String?
+  voidedAt        DateTime?
+  voidedBy        String?
 
   items    OrderItem[]
   payments Payment[]

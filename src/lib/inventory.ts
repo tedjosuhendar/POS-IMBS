@@ -171,17 +171,19 @@ export async function restockOrderItem(
   tx: Tx,
   branchId: string,
   input: { menuItemId: string; qty: number; packageOptionIds?: string[] },
-  meta: { refId?: string; createdBy?: string | null }
+  meta: { refId?: string; createdBy?: string | null; refType?: string; note?: string }
 ) {
   let cost = await restockMenuItem(tx, branchId, input.menuItemId, input.qty, {
-    refType: "REFUND",
+    refType: meta.refType || "REFUND",
     refId: meta.refId,
+    note: meta.note,
     createdBy: meta.createdBy,
   });
   for (const optionId of input.packageOptionIds || []) {
     cost += await restockMenuItem(tx, branchId, optionId, input.qty, {
-      refType: "REFUND",
+      refType: meta.refType || "REFUND",
       refId: meta.refId,
+      note: meta.note,
       createdBy: meta.createdBy,
     });
   }

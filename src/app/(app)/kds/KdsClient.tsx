@@ -37,6 +37,9 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
   const [printerMsg, setPrinterMsg] = useState<string | null>(null);
   const [paperWidth, setPaperWidth] = useState<PaperWidth>(32);
   const [ticketTarget, setTicketTarget] = useState<TicketTarget>("CHECKER");
+  const [voidOrder, setVoidOrder] = useState<KdsOrder | null>(null);
+  const [voidReason, setVoidReason] = useState("");
+  const [voidPin, setVoidPin] = useState("");
 
   useEffect(() => {
     setPaperWidth(savedPaperWidth());
@@ -103,6 +106,30 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
       setError(data.error || "Gagal memperbarui status");
       return;
     }
+    router.refresh();
+  }
+
+  async function submitVoid() {
+    if (!voidOrder) return;
+    if (!voidReason.trim()) return setError("Alasan pembatalan wajib diisi");
+    if (!/^\d{4}$/.test(voidPin)) return setError("PIN manajer wajib 4 digit");
+    setBusyId(voidOrder.id);
+    setError(null);
+    const res = await fetch(`/api/orders/${voidOrder.id}/void`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: voidReason, managerPin: voidPin }),
+    });
+    const data = await res.json().catch(() => ({}));
+    setBusyId(null);
+    if (!res.ok) {
+      setError(data.error || "Gagal membatalkan pesanan");
+      return;
+    }
+    setVoidOrder(null);
+    setVoidReason("");
+    setVoidPin("");
+    setPrinterMsg(`Pesanan ${voidOrder.orderNo} dibatalkan dan stok dikembalikan`);
     router.refresh();
   }
 
@@ -206,6 +233,11 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
                             <button onClick={() => void printTicket(o)} className="btn btn-ghost btn-sm" title="Cetak tiket sesuai pilihan ke printer termal">
                               <Printer size={13} weight="light" /> Cetak tiket
                             </button>
+                            {o.paymentStatus !== "PAID" && (
+                              <button onClick={() => { setVoidOrder(o); setVoidReason(""); setVoidPin(""); setError(null); }} className="btn btn-ghost btn-sm text-coral">
+                                Void
+                              </button>
+                            )}
                             {col.action && (
                               <button onClick={() => move(o, col.action!.next)} disabled={busyId === o.id} className={`btn btn-sm ${col.status === "READY" ? "btn-violet" : "btn-sun"}`}>
                                 {busyId === o.id ? "…" : t(col.action.id, col.action.en)}
@@ -222,6 +254,30 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
           );
         })}
       </div>
+
+      {voidOrder && (
+        <div className="fixed inset-0 z-[65] flex items-end justify-center p-3 sm:items-center">
+          <div className="absolute inset-0 bg-ink/45 backdrop-blur-md" onClick={() => setVoidOrder(null)} />
+          <div className="sheet-in relative w-full max-w-md rounded-[28px] bg-white p-5 shadow-[0_40px_80px_-30px_rgba(28,23,69,0.6)]">
+            <h3 className="display text-xl font-semibold">Void {voidOrder.orderNo}</h3>
+            <p className="mt-1 text-xs text-ink/50">Butuh PIN manajer. Stok bahan dikembalikan dan meja dilepas.</p>
+            <div className="mt-4 space-y-3">
+              <label className="block">
+                <span className="field-label">Alasan</span>
+                <input className="input" value={voidReason} onChange={(e) => setVoidReason(e.target.value)} placeholder="Contoh: tamu batal" />
+              </label>
+              <label className="block">
+                <span className="field-label">PIN manajer</span>
+                <input className="input num" type="password" inputMode="numeric" maxLength={4} value={voidPin} onChange={(e) => setVoidPin(e.target.value.replace(/\D/g, ""))} placeholder="4 digit" />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => setVoidOrder(null)} className="btn btn-soft">Batal</button>
+                <button onClick={submitVoid} disabled={busyId === voidOrder.id} className="btn btn-danger">{busyId === voidOrder.id ? "Memproses…" : "Void pesanan"}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       <p className="flex items-center gap-2 px-1 text-[11px] text-ink/40">
         <CookingPot size={14} weight="light" /> Status pesanan mengalir: Antre → Dimasak → Siap → Selesai. Pesanan selesai otomatis membebaskan meja.

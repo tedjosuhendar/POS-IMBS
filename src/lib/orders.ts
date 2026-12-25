@@ -247,6 +247,9 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
   const status = input.statusOverride || "PENDING";
   const now = input.createdAt || new Date();
   const paidAt = paymentStatus === "PAID" ? input.paidAtOverride || input.createdAt || new Date() : null;
+  // Batas waktu bayar tagihan belum lunas: QR/kiosk 30 menit, bill terbuka kasir 4 jam.
+  const expireMinutes = channel === "QR" || channel === "KIOSK" ? 30 : 240;
+  const expireAt = paymentStatus === "UNPAID" ? new Date(now.getTime() + expireMinutes * 60_000) : null;
 
   const order = await tx.order.create({
     data: {
@@ -278,6 +281,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
       idempotencyKey: input.idempotencyKey || null,
       createdAt: now,
       paidAt,
+      expireAt,
       items: {
         create: built.map((i) => ({
           menuItemId: i.menuItemId,

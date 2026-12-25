@@ -1,0 +1,44 @@
+import { prisma } from "@/lib/prisma";
+import { assertBranch, errorResponse, fail, guard, ok, str } from "@/lib/api";
+import { cancelProviderAttempts } from "@/lib/gateway";
+import { findManagerByPin } from "@/lib/approval";
+import { voidUnpaidOrder } from "@/lib/void-order";
+
+/**
+ * Void tagihan belum bayar: wajib alasan + PIN manajer.
+ * Stok bahan (termasuk isi paket) dikembalikan, meja dilepas, dan percobaan QRIS/VA dibatalkan.
+ */
+export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
+  const { user, error } = await guard(["pos", "kds"]);
+  if (error) return error;
+  try {
+    const { id } = await ctx.params;
+    const body = await req.json();
+    const reason = str(body.reason);
+    const pin = str(body.managerPin);
+    if (!reason) throw new Error("Alasan pembatalan wajib diisi");
+    if (!/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit)");
+
+    const order = await prisma.order.findUnique({ where: { id } });
+    if (!order) throw new Error("Pesanan tidak ditemukan");
+    assertBranch(user, order.branchId);
+
+    const approver = await findManagerByPin(prisma, pin, order.branchId);
+    if (!approver) return fail("PIN manajer tidak valid untuk cabang ini", 403);
+
+    const result = await prisma.$transaction(
+      (tx) =>
+        voidUnpaidOrder(tx, {
+          orderId: id,
+          reason,
+          actor: { id: user.id, name: user.name, approverId: approver.id, approverName: approver.name },
+        }),
+      { timeout: 20000 }
+    );
+
+    void cancelProviderAttempts(result.cancelledIds);
+    return ok({ order: result.order, restockCost: result.restockCost });
+  } catch (e) {
+    return errorResponse(e);
+  }
+}

@@ -578,6 +578,50 @@ async function main() {
   }
   check("login dibatasi setelah 8 percobaan gagal (429)", lastStatus === 429, `status ${lastStatus}`);
 
+  console.log("11. Void tagihan belum bayar: PIN manajer, stok kembali, audit, kedaluwarsa otomatis");
+  const voidOrderRes = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke Void",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+  });
+  const voidTarget = voidOrderRes.data.order;
+  check("pesanan QR untuk void dibuat", voidOrderRes.status === 200 && !!voidTarget?.id, JSON.stringify(voidOrderRes.data).slice(0, 200));
+  const beansAfterVoidCreate = (await prisma.stockBalance.findUniqueOrThrow({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } })).qty;
+  const createdFull = await prisma.order.findUniqueOrThrow({ where: { id: voidTarget.id } });
+  check("tagihan belum bayar punya expireAt", !!createdFull.expireAt && createdFull.expireAt.getTime() > Date.now());
+  const voidNoReason = await api(`/api/orders/${voidTarget.id}/void`, kasir, "POST", { reason: "", managerPin: "1111" });
+  check("void tanpa alasan ditolak", voidNoReason.status === 400, `status ${voidNoReason.status}`);
+  const voidWrongPin = await api(`/api/orders/${voidTarget.id}/void`, kasir, "POST", { reason: "Smoke salah", managerPin: "9999" });
+  check("void dengan PIN salah ditolak (403)", voidWrongPin.status === 403, `status ${voidWrongPin.status}`);
+  const patchCancelNoPin = await api(`/api/orders/${voidTarget.id}`, kasir, "PATCH", { status: "CANCELLED" });
+  check("batal lewat PATCH tanpa PIN/alasan ditolak", patchCancelNoPin.status === 400, `status ${patchCancelNoPin.status}`);
+  const voidRes = await api(`/api/orders/${voidTarget.id}/void`, kasir, "POST", { reason: "Smoke tamu batal", managerPin: "1111" });
+  check("void dengan PIN manajer berhasil", voidRes.status === 200 && voidRes.data.order?.status === "CANCELLED", JSON.stringify(voidRes.data).slice(0, 200));
+  const voided = await prisma.order.findUniqueOrThrow({ where: { id: voidTarget.id } });
+  check("alasan & waktu void tersimpan", voided.voidReason === "Smoke tamu batal" && !!voided.voidedAt && voided.expireAt === null);
+  const beansAfterVoid = (await prisma.stockBalance.findUniqueOrThrow({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } })).qty;
+  check("stok biji kopi kembali setelah void", Math.abs(beansAfterVoid - beansAfterVoidCreate - 18) < 0.001, `${beansAfterVoidCreate} → ${beansAfterVoid}`);
+  check("audit ORDER_VOID tercatat", (await prisma.auditLog.count({ where: { action: "ORDER_VOID", entityId: voidTarget.id } })) === 1);
+  const voidTwice = await api(`/api/orders/${voidTarget.id}/void`, kasir, "POST", { reason: "Smoke ulang", managerPin: "1111" });
+  check("void kedua ditolak", voidTwice.status === 400, `status ${voidTwice.status}`);
+  const expOrderRes = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke Expire",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+  });
+  const expTarget = expOrderRes.data.order;
+  await prisma.order.update({ where: { id: expTarget.id }, data: { expireAt: new Date(Date.now() - 60_000) } });
+  const expJob = await api("/api/jobs/expire-orders", admin, "POST", {});
+  check("job kedaluwarsa berjalan", expJob.status === 200 && expJob.data.expired >= 1, JSON.stringify(expJob.data).slice(0, 200));
+  const expiredOrder = await prisma.order.findUniqueOrThrow({ where: { id: expTarget.id } });
+  check("tagihan kedaluwarsa dibatalkan otomatis", expiredOrder.status === "CANCELLED" && (expiredOrder.voidReason || "").includes("Kedaluwarsa") && (await prisma.auditLog.count({ where: { action: "ORDER_AUTO_VOID", entityId: expTarget.id } })) === 1);
+  const expJobNoAuth = await api("/api/jobs/expire-orders", "", "POST", {});
+  check("job kedaluwarsa tanpa sesi/rahasia ditolak (401)", expJobNoAuth.status === 401, `status ${expJobNoAuth.status}`);
+
   console.log(`\nSelesai: ${passed} lolos, ${failed} gagal`);
   if (failed > 0) process.exitCode = 1;
 }
