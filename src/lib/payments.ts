@@ -8,7 +8,7 @@ import {
   COGS_CODE,
   INVENTORY_CODE,
 } from "./accounting";
-import { roundRp } from "./money";
+import { roundRp, toNum } from "./money";
 
 type Tx = Prisma.TransactionClient;
 
@@ -30,9 +30,9 @@ export async function finalizeOrderPaid(
       id: string;
       orderNo: string;
       branchId: string;
-      total: number;
-      tax: number;
-      cogs: number;
+      total: number | Prisma.Decimal;
+      tax: number | Prisma.Decimal;
+      cogs: number | Prisma.Decimal;
       customerId: string | null;
       shiftId: string | null;
       userId: string | null;
@@ -47,7 +47,10 @@ export async function finalizeOrderPaid(
   }
 ) {
   const { order } = opts;
-  let remaining = order.total;
+  const orderTotal = toNum(order.total);
+  const orderTax = toNum(order.tax);
+  const orderCogs = toNum(order.cogs);
+  let remaining = orderTotal;
   let cashApplied = 0;
   let nonCashApplied = 0;
   for (const p of opts.applied) {
@@ -59,7 +62,7 @@ export async function finalizeOrderPaid(
   if (remaining > 0.5) throw new Error("Pembayaran belum menutup total tagihan");
   cashApplied = roundRp(cashApplied);
   nonCashApplied = roundRp(nonCashApplied);
-  const revenue = roundRp(order.total - order.tax);
+  const revenue = roundRp(orderTotal - orderTax);
 
   await postJournal(tx, {
     branchId: order.branchId,
@@ -72,16 +75,16 @@ export async function finalizeOrderPaid(
       ...(cashApplied ? [{ code: CASH_CODE, debit: cashApplied }] : []),
       ...(nonCashApplied ? [{ code: BANK_CODE, debit: nonCashApplied }] : []),
       ...(revenue ? [{ code: SALES_REVENUE_CODE, credit: revenue }] : []),
-      ...(order.tax ? [{ code: VAT_OUT_CODE, credit: order.tax }] : []),
-      ...(order.cogs ? [{ code: COGS_CODE, debit: order.cogs }] : []),
-      ...(order.cogs ? [{ code: INVENTORY_CODE, credit: order.cogs }] : []),
+      ...(orderTax ? [{ code: VAT_OUT_CODE, credit: orderTax }] : []),
+      ...(orderCogs ? [{ code: COGS_CODE, debit: orderCogs }] : []),
+      ...(orderCogs ? [{ code: INVENTORY_CODE, credit: orderCogs }] : []),
     ],
   });
 
   if (order.customerId) {
     const customer = await tx.customer.findUnique({ where: { id: order.customerId } });
     if (customer) {
-      const points = customer.points + Math.floor(order.total / 10000);
+      const points = customer.points + Math.floor(orderTotal / 10000);
       await tx.customer.update({ where: { id: customer.id }, data: { points, tier: tierFor(points) } });
     }
   }

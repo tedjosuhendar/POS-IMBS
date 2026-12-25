@@ -4,6 +4,7 @@ import { getBranchContext, isBranchLocked } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import InventoryClient from "./InventoryClient";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export default async function InventoryPage() {
   const balanceMap = new Map(balances.map((b) => [b.itemId, b.qty]));
   const stockRows = stockItems.map((i) => {
     const qty = balanceMap.get(i.id) ?? 0;
-    return { id: i.id, sku: i.sku, name: i.name, unit: i.unit, category: i.category, qty, min: i.minStock, cost: i.cost, value: qty * i.cost };
+    return { id: i.id, sku: i.sku, name: i.name, unit: i.unit, category: i.category, qty, min: i.minStock, cost: toNum(i.cost), value: qty * toNum(i.cost) };
   });
 
   return (
@@ -42,7 +43,7 @@ export default async function InventoryPage() {
       lockFromBranchId={isBranchLocked(user) ? user.branchId : null}
       branch={{ id: branch.id, name: branch.name }}
       branches={branches.map((b) => ({ id: b.id, name: b.name, type: b.type }))}
-      stockItems={stockItems.map((i) => ({ id: i.id, name: i.name, unit: i.unit, cost: i.cost, min: i.minStock }))}
+      stockItems={stockItems.map((i) => ({ id: i.id, name: i.name, unit: i.unit, cost: toNum(i.cost), min: i.minStock }))}
       stockRows={stockRows.sort((a, b) => a.name.localeCompare(b.name))}
       movements={movements.map((m) => ({ id: m.id, itemName: m.item.name, unit: m.item.unit, type: m.type, qty: m.qty, note: m.note, createdAt: m.createdAt.toISOString() }))}
       transfers={transfers.map((t) => ({

@@ -3,7 +3,7 @@ import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { finalizeOrderPaid } from "@/lib/payments";
 import { getGatewayConfig } from "@/lib/midtrans";
 import { cancelProviderAttempts, markPendingCancelled } from "@/lib/gateway";
-import { PAYMENT_METHODS, roundRp } from "@/lib/money";
+import { PAYMENT_METHODS, roundRp, toNum } from "@/lib/money";
 
 const MANUAL_METHODS = new Set(PAYMENT_METHODS.map((m) => m.code));
 
@@ -43,11 +43,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         if (found.paymentStatus === "PAID") throw new Error("Pesanan sudah dibayar");
         if (found.status === "CANCELLED") throw new Error("Pesanan sudah dibatalkan");
 
+        const orderTotal = toNum(found.total);
         const paidTotal = roundRp(rawPayments.reduce((s: number, p: { amount: number }) => s + p.amount, 0));
-        if (paidTotal + 0.5 < found.total) {
-          throw new Error(`Pembayaran kurang Rp ${Math.round(found.total - paidTotal).toLocaleString("id-ID")}`);
+        if (paidTotal + 0.5 < orderTotal) {
+          throw new Error(`Pembayaran kurang Rp ${Math.round(orderTotal - paidTotal).toLocaleString("id-ID")}`);
         }
-        const change = Math.max(0, roundRp(paidTotal - found.total));
+        const change = Math.max(0, roundRp(paidTotal - orderTotal));
         const now = new Date();
 
         // Pembayaran manual membatalkan percobaan QRIS/VA yang masih menunggu.

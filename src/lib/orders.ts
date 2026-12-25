@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { pickNo, roundRp } from "./money";
+import { calcOrderAmounts, pickNo, roundRp, toNum } from "./money";
 import {
   postJournal,
   CASH_CODE,
@@ -123,7 +123,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
       }
     }
     // Harga paket: harga menu (atau harga cabang) + selisih? Paket memakai harga menu paket.
-    const unitPrice = roundRp((bi?.price ?? menu.price) + optionExtra);
+    const unitPrice = roundRp(toNum(bi?.price ?? menu.price) + optionExtra);
     const qtyInt = qty;
     const lineDiscount = roundRp(Math.min(unitPrice * qtyInt, Math.max(0, raw.lineDiscount || 0)));
     built.push({
@@ -149,10 +149,10 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
     const promo = await tx.promotion.findUnique({ where: { id: input.promotionId } });
     if (promo && promo.isActive && (!promo.branchId || promo.branchId === branch.id) && (!promo.channel || promo.channel === channel)) {
       const base = subtotal - lineDiscounts;
-      if (base >= promo.minPurchase) {
+      if (base >= toNum(promo.minPurchase)) {
         promotionName = promo.name;
-        if (promo.type === "PERCENT") promoDiscount = roundRp((base * promo.value) / 100);
-        else if (promo.type === "AMOUNT") promoDiscount = roundRp(Math.min(base, promo.value));
+        if (promo.type === "PERCENT") promoDiscount = roundRp((base * toNum(promo.value)) / 100);
+        else if (promo.type === "AMOUNT") promoDiscount = roundRp(Math.min(base, toNum(promo.value)));
         else if (promo.type === "FREE_ITEM" && promo.freeItemId) {
           const freeMenu = await tx.menuItem.findUnique({ where: { id: promo.freeItemId } });
           if (freeMenu) {
@@ -182,7 +182,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
     if (voucher.isRedeemed) throw new Error("Voucher sudah dipakai");
     if (voucher.customerId && voucher.customerId !== input.customerId) throw new Error("Voucher milik pelanggan lain");
     const base = subtotal - lineDiscounts - promoDiscount;
-    const rawVoucher = voucher.discountType === "PERCENT" ? roundRp((base * voucher.value) / 100) : roundRp(voucher.value);
+    const rawVoucher = voucher.discountType === "PERCENT" ? roundRp((base * toNum(voucher.value)) / 100) : roundRp(toNum(voucher.value));
     voucherDiscount = roundRp(Math.max(0, Math.min(base, rawVoucher)));
     usedVoucher = { id: voucher.id };
   }
@@ -194,13 +194,14 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
   }
   manualDiscount = roundRp(manualDiscount);
 
-  const discountTotal = roundRp(Math.min(subtotal, lineDiscounts + promoDiscount + voucherDiscount + manualDiscount));
-  const netSubtotal = roundRp(subtotal - discountTotal);
-  const serviceCharge = orderType === "DINE_IN" ? roundRp((netSubtotal * branch.serviceRate) / 100) : 0;
-  const tax = roundRp((netSubtotal + serviceCharge) * (branch.taxRate / 100));
-  const rawTotal = roundRp(netSubtotal + serviceCharge + tax);
-  const total = Math.round(rawTotal);
-  const rounding = roundRp(total - rawTotal);
+  const amounts = calcOrderAmounts({
+    subtotal,
+    discount: lineDiscounts + promoDiscount + voucherDiscount + manualDiscount,
+    serviceRate: branch.serviceRate,
+    taxRate: branch.taxRate,
+    dineIn: orderType === "DINE_IN",
+  });
+  const { discountTotal, netSubtotal, serviceCharge, tax, rounding, total } = amounts;
 
   // ── Pembayaran ──
   let payments = (input.payments || []).filter((p) => p.amount > 0);

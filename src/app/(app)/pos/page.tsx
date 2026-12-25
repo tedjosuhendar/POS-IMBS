@@ -6,6 +6,7 @@ import { can } from "@/lib/access";
 import { publicGatewayInfo } from "@/lib/midtrans";
 import { todayRangeWib } from "@/lib/time";
 import PosClient from "./PosClient";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -74,7 +75,7 @@ export default async function PosPage() {
           name: m.name,
           description: m.description,
           categoryId: m.categoryId,
-          price: bi?.price ?? m.price,
+          price: toNum(bi?.price ?? m.price),
           isPackage: m.isPackage,
           icon: m.icon,
           color: m.color,
@@ -85,7 +86,7 @@ export default async function PosPage() {
             name: g.name,
             minSelect: g.minSelect,
             maxSelect: g.maxSelect,
-            options: g.options.map((o) => ({ menuItemId: o.componentId, name: o.component.name, extraPrice: o.extraPrice })),
+            options: g.options.map((o) => ({ menuItemId: o.componentId, name: o.component.name, extraPrice: toNum(o.extraPrice) })),
           })),
         };
       }),
@@ -97,24 +98,24 @@ export default async function PosPage() {
       user={{ id: user.id, name: user.name, role: user.role }}
       catalog={catalog}
       tables={tables.map((t) => ({ id: t.id, code: t.code, name: t.name, capacity: t.capacity, area: t.area, status: t.status, groupCode: t.groupCode }))}
-      promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: p.value, minPurchase: p.minPurchase, channel: p.channel }))}
+      promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: toNum(p.value), minPurchase: toNum(p.minPurchase), channel: p.channel }))}
       customers={customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, points: c.points, tier: c.tier }))}
-      vouchers={vouchers.map((v) => ({ code: v.code, name: v.name, discountType: v.discountType, value: v.value, customerId: v.customerId }))}
-      shift={shift ? { id: shift.id, openedAt: shift.openedAt.toISOString(), openingCash: shift.openingCash } : null}
+      vouchers={vouchers.map((v) => ({ code: v.code, name: v.name, discountType: v.discountType, value: toNum(v.value), customerId: v.customerId }))}
+      shift={shift ? { id: shift.id, openedAt: shift.openedAt.toISOString(), openingCash: toNum(shift.openingCash) } : null}
       closedShifts={closedShifts.map((s) => ({
         id: s.id,
         closedAt: s.closedAt?.toISOString() || null,
         openedAt: s.openedAt.toISOString(),
         user: s.user.name,
-        openingCash: s.openingCash,
-        closingCash: s.closingCash,
-        expectedCash: s.expectedCash,
-        difference: s.difference,
+        openingCash: toNum(s.openingCash),
+        closingCash: s.closingCash == null ? null : toNum(s.closingCash),
+        expectedCash: s.expectedCash == null ? null : toNum(s.expectedCash),
+        difference: s.difference == null ? null : toNum(s.difference),
         orderCount: s.orders.length,
-        salesTotal: s.orders.reduce((a, o) => a + o.total, 0),
+        salesTotal: s.orders.reduce((a, o) => a + toNum(o.total), 0),
       }))}
       gateway={publicGatewayInfo()}
-      recentPaidOrders={recentPaidOrders.map((o) => ({ id: o.id, orderNo: o.orderNo, total: o.total, paidAt: o.paidAt ? o.paidAt.toISOString() : null }))}
+      recentPaidOrders={recentPaidOrders.map((o) => ({ id: o.id, orderNo: o.orderNo, total: toNum(o.total), paidAt: o.paidAt ? o.paidAt.toISOString() : null }))}
       openOrders={openOrders.map((o) => ({
         id: o.id,
         orderNo: o.orderNo,
@@ -123,9 +124,9 @@ export default async function PosPage() {
         customerName: o.customerName,
         channel: o.channel,
         status: o.status,
-        total: o.total,
+        total: toNum(o.total),
         createdAt: o.createdAt.toISOString(),
-        items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unitPrice: i.unitPrice, notes: i.notes })),
+        items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unitPrice: toNum(i.unitPrice), notes: i.notes })),
       }))}
     />
   );

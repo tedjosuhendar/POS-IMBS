@@ -122,7 +122,7 @@ Tanpa kunci Midtrans, mode simulasi tetap berjalan: QRIS/VA langsung dianggap lu
 
 
 ```bash
-npm run smoke            # 113 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, keamanan terhadap server berjalan (port 3000)
+npm run smoke            # 122 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, Decimal, keamanan terhadap server berjalan (port 3000)
 npm run check:payments   # 40 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
 ```
 
@@ -138,7 +138,7 @@ CI GitHub Actions (`.github/workflows/ci.yml`) menjalankan PostgreSQL 16, migras
 
 Endpoint webhook kanal: `POST /api/webhooks/channels/{GOFOOD|GRABFOOD|SHOPEEFOOD}` dengan header `x-channel-signature` (HMAC-SHA256 hex dari raw body). Payload: `{ externalOrderId, branchCode, customerName, notes, items: [{ sku, qty, notes }] }`. Tanpa env rahasia di produksi, webhook ditolak 404.
 
-Catatan: kolom uang di database masih `Float` dengan pembulatan `roundRp` terpusat; rencana migrasi ke `Decimal(18,2)` belum dikerjakan.
+Catatan: kolom uang di database sudah `Decimal(18,2)` (migrasi `prisma/migrations/20261225060000_money_decimal`). Pembulatan, konversi nilai uang, dan perhitungan PPN/service charge terpusat di `src/lib/money.ts` (`roundRp`, `toNum`, `calcOrderAmounts`). Nilai `Decimal` dari Prisma diubah menjadi number di batas aplikasi lewat `src/lib/prisma.ts`.
 
 | Skrip | Fungsi |
 |---|---|

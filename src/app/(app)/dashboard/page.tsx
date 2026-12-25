@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { getSession } from "@/lib/auth";
 import { getBranchContext } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
-import { formatIDR, formatDate, formatTime, CHANNELS, dateKey } from "@/lib/money";
+import { formatIDR, formatDate, formatTime, CHANNELS, dateKey, toNum } from "@/lib/money";
 import { Card, PageHeader, SectionTitle, Badge, badgeTone, EmptyState } from "@/components/ui";
 import { PAYMENT_METHODS } from "@/lib/money";
 import { can } from "@/lib/access";
@@ -79,8 +79,8 @@ export default async function DashboardPage() {
     prisma.shift.findFirst({ where: { branchId: branch.id, status: "OPEN" }, include: { user: { select: { name: true } } } }),
   ]);
 
-  const revenueToday = todayOrders.reduce((s, o) => s + o.total, 0);
-  const revenueYest = yestAgg._sum.total || 0;
+  const revenueToday = todayOrders.reduce((s, o) => s + toNum(o.total), 0);
+  const revenueYest = toNum(yestAgg._sum.total);
   const delta = revenueYest > 0 ? ((revenueToday - revenueYest) / revenueYest) * 100 : null;
   const avgTicket = todayOrders.length > 0 ? revenueToday / todayOrders.length : 0;
 
@@ -93,7 +93,7 @@ export default async function DashboardPage() {
   }
   for (const o of series) {
     const k = dateKey(o.createdAt);
-    if (dayMap.has(k)) dayMap.set(k, (dayMap.get(k) || 0) + o.total);
+    if (dayMap.has(k)) dayMap.set(k, (dayMap.get(k) || 0) + toNum(o.total));
   }
   const daySeries = [...dayMap.entries()].map(([key, value]) => ({ key, value }));
   const maxDay = Math.max(1, ...daySeries.map((d) => d.value));
@@ -101,9 +101,9 @@ export default async function DashboardPage() {
   // Metode pembayaran hari ini (jumlah yang benar-benar diterapkan)
   const methodTotals = new Map<string, number>();
   for (const o of todayOrders) {
-    let remaining = o.total;
+    let remaining = toNum(o.total);
     for (const p of o.payments) {
-      const applied = Math.min(remaining, p.amount);
+      const applied = Math.min(remaining, toNum(p.amount));
       methodTotals.set(p.method, (methodTotals.get(p.method) || 0) + applied);
       remaining -= applied;
     }
@@ -113,12 +113,12 @@ export default async function DashboardPage() {
 
   const branchTotals = branches.map((b) => {
     const row = branchAgg.find((r) => r.branchId === b.id);
-    return { id: b.id, name: b.name, total: row?._sum.total || 0, count: row?._count._all || 0, active: b.id === branch.id };
+    return { id: b.id, name: b.name, total: toNum(row?._sum.total), count: row?._count._all || 0, active: b.id === branch.id };
   });
   const maxBranch = Math.max(1, ...branchTotals.map((b) => b.total));
 
   const channelRows = channelAgg
-    .map((c) => ({ channel: c.channel, total: c._sum.total || 0, count: c._count._all || 0 }))
+    .map((c) => ({ channel: c.channel, total: toNum(c._sum.total), count: c._count._all || 0 }))
     .sort((a, b) => b.total - a.total);
   const channelTotal = channelRows.reduce((s, c) => s + c.total, 0) || 1;
 
@@ -256,7 +256,7 @@ export default async function DashboardPage() {
                     <p className="text-sm font-medium leading-snug">{t.name}</p>
                     <p className="num text-[11px] text-ink/45">{t._sum.qty || 0} terjual</p>
                   </div>
-                  <span className="num text-sm font-semibold text-violet">{formatIDR(t._sum.lineTotal || 0)}</span>
+                  <span className="num text-sm font-semibold text-violet">{formatIDR(toNum(t._sum.lineTotal))}</span>
                 </li>
               ))}
             </ol>
@@ -335,7 +335,7 @@ export default async function DashboardPage() {
                       <td className="num whitespace-nowrap text-ink/55">{formatTime(o.createdAt)}</td>
                       <td className="whitespace-nowrap text-ink/65">{o.table?.name || CHANNELS[o.channel] || o.channel}</td>
                       <td className="num text-ink/55">{o._count.items}</td>
-                      <td className="num whitespace-nowrap text-right font-semibold">{formatIDR(o.total)}</td>
+                      <td className="num whitespace-nowrap text-right font-semibold">{formatIDR(toNum(o.total))}</td>
                       <td>
                         <div className="flex flex-wrap gap-1">
                           <Badge tone={badgeTone(o.status)}>{o.status === "PENDING" ? "Antre" : o.status === "PREPARING" ? "Dimasak" : o.status === "READY" ? "Siap" : o.status === "COMPLETED" ? "Selesai" : "Batal"}</Badge>

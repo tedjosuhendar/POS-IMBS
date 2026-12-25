@@ -36,7 +36,7 @@ Dokumen ini melengkapi [ARSITEKTUR.md](ARSITEKTUR.md) untuk fitur yang ditambahk
 
 - `src/lib/time.ts` menjadi sumber `dateKey`, `periodKey`, rentang hari/bulan WIB (`Asia/Jakarta`, +07:00), jam, dan hari dalam minggu.
 - `money.ts` (`dateKey`, `periodKey`, `pickNo`), laporan PPN harian, shift ("hari ini"), OLIN, dan halaman POS memakai WIB.
-- Kolom uang masih `Float` dengan `roundRp`; migrasi ke `Decimal(18,2)` belum dilakukan dan tetap menjadi langkah kesiapan produksi.
+- Kolom uang memakai `Decimal(18,2)` (migrasi `20261225060000_money_decimal`). Pembulatan, konversi ke number, dan perhitungan PPN/service charge ada di satu modul: `src/lib/money.ts` (`roundRp`, `toNum`, `calcOrderAmounts`). Prisma mengubah `Decimal` menjadi number di batas aplikasi (`src/lib/prisma.ts`).
 
 ## 7. Margin menu dinamis
 

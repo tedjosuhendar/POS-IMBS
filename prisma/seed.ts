@@ -3,7 +3,7 @@ import { randomBytes, scryptSync } from "crypto";
 import { createOrderCore } from "../src/lib/orders";
 import { postJournal } from "../src/lib/accounting";
 import { moveStock, runProduction } from "../src/lib/inventory";
-import { periodKey, roundRp } from "../src/lib/money";
+import { periodKey, roundRp, toNum } from "../src/lib/money";
 
 const prisma = new PrismaClient();
 
@@ -163,7 +163,7 @@ async function main() {
     { sku: "PK-01", name: "Paket Kopi + Croissant", price: 48000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih satu kopi + croissant butter", isPackage: true },
     { sku: "PK-02", name: "Paket Hemat Makan + Minum", price: 55000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih makanan + es teh leci", isPackage: true },
   ];
-  const menus: Record<string, { id: string; price: number; name: string }> = {};
+  const menus: Record<string, { id: string; price: unknown; name: string }> = {};
   for (const m of menuSeeds) {
     const created = await prisma.menuItem.create({
       data: { sku: m.sku, name: m.name, description: m.desc, price: m.price, categoryId: m.categoryId, icon: m.icon, color: m.color, isPackage: !!m.isPackage, dailyStockLimit: m.dailyStockLimit ?? null },
@@ -700,7 +700,7 @@ async function main() {
           });
           return res;
         }, { timeout: 30000 });
-        if (method === "CASH") cashInDrawer += order.total;
+        if (method === "CASH") cashInDrawer += toNum(order.total);
         // Biarkan meja yang dipakai tidak permanen OCCUPIED
         await prisma.orderItem.updateMany({ where: { orderId: order.id }, data: { status: "SERVED" } });
       }

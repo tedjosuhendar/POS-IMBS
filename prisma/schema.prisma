@@ -77,7 +77,7 @@ model MenuItem {
   sku             String   @unique
   name            String
   description     String?
-  price           Float
+  price           Decimal @db.Decimal(18, 2)
   categoryId      String
   category        Category @relation(fields: [categoryId], references: [id])
   isPackage       Boolean  @default(false)
@@ -108,7 +108,7 @@ model PackageOption {
   group         PackageGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
   componentId   String
   component     MenuItem    @relation("PackageOptionComponent", fields: [componentId], references: [id])
-  extraPrice    Float       @default(0)
+  extraPrice    Decimal @db.Decimal(18, 2)       @default(0)
 }
 
 // Harga & ketersediaan menu per cabang / kanal
@@ -118,7 +118,7 @@ model BranchMenuItem {
   branch          Branch   @relation(fields: [branchId], references: [id])
   menuItemId      String
   menuItem        MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
-  price           Float? // null = pakai harga dasar
+  price           Decimal? @db.Decimal(18, 2) // null = pakai harga dasar
   isAvailable     Boolean  @default(true)
   dailyStockLimit Int?
 
@@ -129,8 +129,8 @@ model Promotion {
   id          String   @id @default(cuid())
   name        String
   type        String // PERCENT | AMOUNT | FREE_ITEM
-  value       Float    @default(0)
-  minPurchase Float    @default(0)
+  value       Decimal @db.Decimal(18, 2)    @default(0)
+  minPurchase Decimal @db.Decimal(18, 2)    @default(0)
   freeItemId  String?
   branchId    String? // null = semua cabang
   channel     String? // null = semua kanal
@@ -193,7 +193,7 @@ model Voucher {
   name         String
   pointsCost   Int       @default(0)
   discountType String    @default("AMOUNT") // AMOUNT | PERCENT
-  value        Float
+  value        Decimal @db.Decimal(18, 2)
   customerId   String?
   customer     Customer? @relation(fields: [customerId], references: [id])
   isRedeemed   Boolean   @default(false)
@@ -209,10 +209,10 @@ model Shift {
   branch       Branch    @relation(fields: [branchId], references: [id])
   userId       String
   user         User      @relation(fields: [userId], references: [id])
-  openingCash  Float     @default(0)
-  closingCash  Float?
-  expectedCash Float?
-  difference   Float?
+  openingCash  Decimal @db.Decimal(18, 2)     @default(0)
+  closingCash  Decimal? @db.Decimal(18, 2)
+  expectedCash Decimal? @db.Decimal(18, 2)
+  difference   Decimal? @db.Decimal(18, 2)
   status       String    @default("OPEN") // OPEN | CLOSED
   openedAt     DateTime  @default(now())
   closedAt     DateTime?
@@ -241,15 +241,15 @@ model Order {
   guests          Int?
   customerName    String?
   notes           String?
-  subtotal        Float     @default(0)
-  discountTotal   Float     @default(0)
-  serviceCharge   Float     @default(0)
-  tax             Float     @default(0)
-  rounding        Float     @default(0)
-  total           Float     @default(0)
-  paidTotal       Float     @default(0)
-  change          Float     @default(0)
-  cogs            Float     @default(0) // HPP saat pesanan dibuat (dipakai jurnal saat pelunasan)
+  subtotal        Decimal @db.Decimal(18, 2)     @default(0)
+  discountTotal   Decimal @db.Decimal(18, 2)     @default(0)
+  serviceCharge   Decimal @db.Decimal(18, 2)     @default(0)
+  tax             Decimal @db.Decimal(18, 2)     @default(0)
+  rounding        Decimal @db.Decimal(18, 2)     @default(0)
+  total           Decimal @db.Decimal(18, 2)     @default(0)
+  paidTotal       Decimal @db.Decimal(18, 2)     @default(0)
+  change          Decimal @db.Decimal(18, 2)     @default(0)
+  cogs            Decimal @db.Decimal(18, 2)     @default(0) // HPP saat pesanan dibuat (dipakai jurnal saat pelunasan)
   promotionId     String?
   promotionName   String?
   fraudFlag       Boolean   @default(false)
@@ -258,7 +258,7 @@ model Order {
   createdAt       DateTime  @default(now())
   paidAt          DateTime?
   refundedAt      DateTime?
-  refundTotal     Float     @default(0)
+  refundTotal     Decimal @db.Decimal(18, 2)     @default(0)
 
   items    OrderItem[]
   payments Payment[]
@@ -273,9 +273,9 @@ model OrderItem {
   menuItem       MenuItem? @relation(fields: [menuItemId], references: [id])
   name           String
   qty            Int
-  unitPrice      Float
-  lineDiscount   Float     @default(0)
-  lineTotal      Float
+  unitPrice      Decimal @db.Decimal(18, 2)
+  lineDiscount   Decimal @db.Decimal(18, 2)     @default(0)
+  lineTotal      Decimal @db.Decimal(18, 2)
   notes          String?
   packageOptions String? // JSON: [{ menuItemId, name, price }]
   isFree         Boolean   @default(false)
@@ -287,7 +287,7 @@ model Payment {
   orderId         String
   order           Order     @relation(fields: [orderId], references: [id], onDelete: Cascade)
   method          String // CASH | QRIS | GOPAY | OVO | DANA | LINK_AJA | SHOPEEPAY | EDC | VA
-  amount          Float
+  amount          Decimal @db.Decimal(18, 2)
   reference       String?
   status          String    @default("SETTLED") // SETTLED | PENDING | FAILED | EXPIRED | CANCELLED | OVERPAID
   provider        String? // MIDTRANS | SIMULATE
@@ -313,7 +313,7 @@ model StockItem {
   unit      String // gram, ml, pcs
   category  String @default("Bahan Baku")
   minStock  Float  @default(0)
-  cost      Float  @default(0) // HPP rata-rata per satuan
+  cost      Decimal @db.Decimal(18, 2)  @default(0) // HPP rata-rata per satuan
   isActive  Boolean @default(true)
 
   balances  StockBalance[]
@@ -344,7 +344,7 @@ model StockMovement {
   branchId   String
   branch     Branch    @relation(fields: [branchId], references: [id])
   qty        Float // negatif = keluar, positif = masuk
-  unitCost   Float     @default(0)
+  unitCost   Decimal @db.Decimal(18, 2)     @default(0)
   type       String // PURCHASE_RECEIPT | TRANSFER_IN | TRANSFER_OUT | PRODUCTION_IN | PRODUCTION_OUT | SALES_CONSUMPTION | ADJUSTMENT | WASTAGE | B2B_SALE | RETURN
   refType    String?
   refId      String?
@@ -446,8 +446,8 @@ model PurchaseOrder {
   supplierId String
   supplier   Supplier  @relation(fields: [supplierId], references: [id])
   status     String    @default("ORDERED") // DRAFT | ORDERED | PARTIAL | RECEIVED | CLOSED | CANCELLED
-  total      Float     @default(0)
-  paidAmount Float     @default(0)
+  total      Decimal @db.Decimal(18, 2)     @default(0)
+  paidAmount Decimal @db.Decimal(18, 2)     @default(0)
   budgetId   String?
   budget     Budget?   @relation(fields: [budgetId], references: [id])
   notes      String?
@@ -466,7 +466,7 @@ model PurchaseOrderItem {
   itemId    String
   item      StockItem   @relation(fields: [itemId], references: [id])
   qty       Float
-  price     Float // harga satuan
+  price     Decimal @db.Decimal(18, 2) // harga satuan
   receivedQty Float     @default(0)
 }
 
@@ -491,7 +491,7 @@ model GoodsReceiptItem {
   itemId   String
   item     StockItem   @relation(fields: [itemId], references: [id])
   qty      Float
-  unitCost Float
+  unitCost Decimal @db.Decimal(18, 2)
 }
 
 model SupplierPayment {
@@ -499,7 +499,7 @@ model SupplierPayment {
   payNo  String   @unique
   poId   String
   po     PurchaseOrder @relation(fields: [poId], references: [id])
-  amount Float
+  amount Decimal @db.Decimal(18, 2)
   method String   @default("TRANSFER")
   note   String?
   paidAt DateTime @default(now())
@@ -516,7 +516,7 @@ model ProductionOrder {
   bomId       String
   qty         Float
   status      String   @default("PLANNED") // PLANNED | IN_PROGRESS | DONE | CANCELLED
-  materialCost Float   @default(0)
+  materialCost Decimal @db.Decimal(18, 2)   @default(0)
   notes       String?
   createdAt   DateTime @default(now())
   completedAt DateTime?
@@ -529,8 +529,8 @@ model MaterialSale {
   fromBranchId   String
   fromBranch     Branch   @relation(fields: [fromBranchId], references: [id])
   partnerName    String
-  total          Float    @default(0)
-  cogs           Float    @default(0)
+  total          Decimal @db.Decimal(18, 2)    @default(0)
+  cogs           Decimal @db.Decimal(18, 2)    @default(0)
   notes          String?
   createdAt      DateTime @default(now())
   createdBy      String?
@@ -544,8 +544,8 @@ model MaterialSaleItem {
   itemId     String
   item       StockItem   @relation(fields: [itemId], references: [id])
   qty        Float
-  price      Float
-  unitCost   Float       @default(0)
+  price      Decimal @db.Decimal(18, 2)
+  unitCost   Decimal @db.Decimal(18, 2)       @default(0)
 }
 
 // ─────────────────────────── Refund, Tutup Periode, Audit ───────────────────────────
@@ -556,7 +556,7 @@ model Refund {
   orderId    String
   order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   branchId   String
-  amount     Float
+  amount     Decimal @db.Decimal(18, 2)
   reason     String
   method     String   @default("CASH") // CASH | TRANSFER
   restock    Boolean  @default(true)
@@ -603,7 +603,7 @@ model CashTransaction {
   branch    Branch   @relation(fields: [branchId], references: [id])
   type      String // RECEIVE | PAYMENT | INTERCASH_IN | INTERCASH_OUT
   category  String
-  amount    Float
+  amount    Decimal @db.Decimal(18, 2)
   method    String   @default("TRANSFER") // CASH | TRANSFER | QRIS | EDC
   refType   String?
   refId     String?
@@ -620,8 +620,8 @@ model Budget {
   branchId   String?
   branch     Branch?  @relation(fields: [branchId], references: [id])
   costCenter String   @default("OPERASIONAL")
-  amount     Float
-  usedAmount Float    @default(0)
+  amount     Decimal @db.Decimal(18, 2)
+  usedAmount Decimal @db.Decimal(18, 2)    @default(0)
   createdAt  DateTime @default(now())
   purchaseOrders PurchaseOrder[]
 }
@@ -657,8 +657,8 @@ model JournalLine {
   entry     JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
   accountId String
   account   Account  @relation(fields: [accountId], references: [id])
-  debit     Float    @default(0)
-  credit    Float    @default(0)
+  debit     Decimal @db.Decimal(18, 2)    @default(0)
+  credit    Decimal @db.Decimal(18, 2)    @default(0)
   memo      String?
 }
 
@@ -672,14 +672,14 @@ model FixedAsset {
   branch        Branch   @relation(fields: [branchId], references: [id])
   category      String   @default("Peralatan")
   purchaseDate  DateTime
-  cost          Float
-  salvageValue  Float    @default(0)
+  cost          Decimal @db.Decimal(18, 2)
+  salvageValue  Decimal @db.Decimal(18, 2)    @default(0)
   usefulLifeMonths Int
   method        String   @default("STRAIGHT_LINE")
-  accumulatedDepreciation Float @default(0)
+  accumulatedDepreciation Decimal @db.Decimal(18, 2) @default(0)
   status        String   @default("ACTIVE") // ACTIVE | SOLD | DISPOSED
   disposedAt    DateTime?
-  saleValue     Float?
+  saleValue     Decimal? @db.Decimal(18, 2)
   createdAt     DateTime @default(now())
   depreciations AssetDepreciation[]
   maintenances  AssetMaintenance[]
@@ -690,7 +690,7 @@ model AssetDepreciation {
   assetId    String
   asset      FixedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
   period     String // YYYY-MM
-  amount     Float
+  amount     Decimal @db.Decimal(18, 2)
   journalNo  String?
   createdAt  DateTime   @default(now())
 
@@ -703,6 +703,6 @@ model AssetMaintenance {
   asset       FixedAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
   date        DateTime   @default(now())
   description String
-  cost        Float      @default(0)
+  cost        Decimal @db.Decimal(18, 2)      @default(0)
   createdAt   DateTime   @default(now())
 }

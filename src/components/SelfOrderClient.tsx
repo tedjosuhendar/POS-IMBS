@@ -17,7 +17,7 @@ import {
   Sparkle,
   ArrowRight,
 } from "@phosphor-icons/react";
-import { formatIDR } from "@/lib/money";
+import { calcOrderAmounts, formatIDR } from "@/lib/money";
 
 type Opt = { menuItemId: string; name: string; extraPrice: number };
 type Group = { id: string; name: string; minSelect: number; maxSelect: number; options: Opt[] };
@@ -134,9 +134,12 @@ export default function SelfOrderClient({
 
   const totals = useMemo(() => {
     const subtotal = cart.reduce((s, l) => s + l.item.price * l.qty, 0);
-    const serviceCharge = orderType === "DINE_IN" ? Math.round((subtotal * branch.serviceRate) / 100) : 0;
-    const tax = Math.round((subtotal + serviceCharge) * (branch.taxRate / 100));
-    return { subtotal, serviceCharge, tax, total: Math.round(subtotal + serviceCharge + tax) };
+    return calcOrderAmounts({
+      subtotal,
+      serviceRate: branch.serviceRate,
+      taxRate: branch.taxRate,
+      dineIn: orderType === "DINE_IN",
+    });
   }, [cart, orderType, branch]);
 
   function addItem(item: Item, optionIds: string[] = [], optionNames: string[] = []) {

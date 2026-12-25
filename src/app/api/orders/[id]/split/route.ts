@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
-import { pickNo, roundRp } from "@/lib/money";
+import { calcOrderAmounts, pickNo, roundRp, toNum } from "@/lib/money";
 
 // Pisah tagihan (split bill): memindahkan sebagian item ke pesanan baru.
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -26,27 +26,23 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
       const branch = await tx.branch.findUniqueOrThrow({ where: { id: order.branchId } });
       const calc = (subtotal: number, discount: number) => {
-        const d = roundRp(Math.min(subtotal, Math.max(0, discount)));
-        const net = roundRp(subtotal - d);
-        const service = order.orderType === "DINE_IN" ? roundRp((net * branch.serviceRate) / 100) : 0;
-        const tax = roundRp((net + service) * (branch.taxRate / 100));
-        const total = Math.round(net + service + tax);
-        return { discountTotal: d, serviceCharge: service, tax, total, rounding: roundRp(total - (net + service + tax)) };
+        const a = calcOrderAmounts({ subtotal, discount, serviceRate: branch.serviceRate, taxRate: branch.taxRate, dineIn: order.orderType === "DINE_IN" });
+        return { discountTotal: a.discountTotal, serviceCharge: a.serviceCharge, tax: a.tax, total: a.total, rounding: a.rounding };
       };
 
       // Alokasikan diskon tingkat pesanan dan HPP secara proporsional terhadap nilai bersih tiap bagian.
-      const sumLine = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + i.lineTotal, 0));
-      const sumGross = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + i.unitPrice * i.qty, 0));
-      const sumLineDiscount = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + i.lineDiscount, 0));
+      const sumLine = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + toNum(i.lineTotal), 0));
+      const sumGross = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + toNum(i.unitPrice) * i.qty, 0));
+      const sumLineDiscount = (items: typeof order.items) => roundRp(items.reduce((s, i) => s + toNum(i.lineDiscount), 0));
       const totalNet = sumLine(order.items);
       const movedNet = sumLine(moving);
       const ratio = totalNet > 0 ? Math.min(1, movedNet / totalNet) : 0;
-      const orderLevelDiscount = roundRp(Math.max(0, order.discountTotal - sumLineDiscount(order.items)));
+      const orderLevelDiscount = roundRp(Math.max(0, toNum(order.discountTotal) - sumLineDiscount(order.items)));
 
       const movedSubtotal = sumGross(moving);
       const movedDiscount = roundRp(sumLineDiscount(moving) + orderLevelDiscount * ratio);
       const movedCalc = calc(movedSubtotal, movedDiscount);
-      const movedCogs = roundRp(order.cogs * ratio);
+      const movedCogs = roundRp(toNum(order.cogs) * ratio);
 
       const newOrder = await tx.order.create({
         data: {
@@ -75,7 +71,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       await tx.orderItem.updateMany({ where: { id: { in: moving.map((i) => i.id) } }, data: { orderId: newOrder.id } });
 
       const remainSubtotal = roundRp(sumGross(order.items) - movedSubtotal);
-      const remainDiscount = roundRp(order.discountTotal - movedCalc.discountTotal);
+      const remainDiscount = roundRp(toNum(order.discountTotal) - movedCalc.discountTotal);
       const remainCalc = calc(remainSubtotal, remainDiscount);
       const updatedOriginal = await tx.order.update({
         where: { id: order.id },
@@ -86,7 +82,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           tax: remainCalc.tax,
           rounding: remainCalc.rounding,
           total: remainCalc.total,
-          cogs: roundRp(order.cogs - movedCogs),
+          cogs: roundRp(toNum(order.cogs) - movedCogs),
         },
       });
       const created = await tx.order.findUniqueOrThrow({ where: { id: newOrder.id }, include: { items: true } });

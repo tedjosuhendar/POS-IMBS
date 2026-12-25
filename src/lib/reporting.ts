@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { roundRp } from "./money";
+import { roundRp, toNum } from "./money";
 
 type Db = Prisma.TransactionClient | PrismaClient;
 
@@ -15,7 +15,7 @@ export async function computeMenuMargins(prismaClient: Db, branchId: string) {
     prismaClient.menuItem.findMany({ where: { isActive: true }, include: { branchItems: { where: { branchId } } } }),
     prismaClient.stockItem.findMany({ select: { id: true, name: true, cost: true, unit: true } }),
   ]);
-  const costMap = new Map((items as { id: string; name: string; cost: number; unit: string }[]).map((i) => [i.id, i]));
+  const costMap = new Map((items as { id: string; name: string; cost: unknown; unit: string }[]).map((i) => [i.id, { ...i, cost: toNum(i.cost as never) }]));
   const bomByProduct = new Map((boms as BomRow[]).map((b) => [`${b.productType}:${b.productId}`, b]));
 
   function stockUnitCost(stockItemId: string, depth = 0): number {
@@ -41,11 +41,11 @@ export async function computeMenuMargins(prismaClient: Db, branchId: string) {
   }
 
   const rows: { id: string; sku: string; name: string; price: number; cost: number; margin: number; marginPct: number }[] = [];
-  for (const menu of menus as { id: string; sku: string; name: string; price: number; branchItems: { price: number | null }[] }[]) {
+  for (const menu of menus as unknown as { id: string; sku: string; name: string; price: unknown; branchItems: { price: unknown }[] }[]) {
     const bom = bomByProduct.get(`MENU:${menu.id}`);
     if (!bom) continue;
     const cost = bomCost(bom);
-    const price = menu.branchItems[0]?.price ?? menu.price;
+    const price = toNum((menu.branchItems[0]?.price ?? menu.price) as never);
     if (price <= 0) continue;
     const margin = roundRp(price - cost);
     rows.push({

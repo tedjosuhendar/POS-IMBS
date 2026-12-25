@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
-import { pickNo, roundRp } from "@/lib/money";
+import { pickNo, roundRp, toNum } from "@/lib/money";
 
 // Purchase Order (PO) — memotong sisa anggaran saat dokumen dibuat
 export async function POST(req: Request) {
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
       const budgetId = str(body.budgetId) || null;
       if (budgetId) {
         const budget = await tx.budget.findUniqueOrThrow({ where: { id: budgetId } });
-        const remaining = roundRp(budget.amount - budget.usedAmount);
+        const remaining = roundRp(toNum(budget.amount) - toNum(budget.usedAmount));
         if (total > remaining + 0.01) {
           throw new Error(`Sisa anggaran ${budget.name} tidak cukup (sisa Rp ${Math.round(remaining).toLocaleString("id-ID")})`);
         }

@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { errorResponse, guard, ok, str } from "@/lib/api";
 import { postJournal, ACC_DEPR_CODE, DEPR_EXPENSE_CODE } from "@/lib/accounting";
-import { periodKey, roundRp } from "@/lib/money";
+import { periodKey, roundRp, toNum } from "@/lib/money";
 
 // Auto Journal Depreciation untuk satu periode (YYYY-MM)
 export async function POST(req: Request) {
@@ -23,8 +23,10 @@ export async function POST(req: Request) {
         if (periodDate < a.purchaseDate) continue;
         const exists = await tx.assetDepreciation.findUnique({ where: { assetId_period: { assetId: a.id, period } } });
         if (exists) continue;
-        const monthly = (a.cost - a.salvageValue) / a.usefulLifeMonths;
-        const remaining = a.cost - a.salvageValue - a.accumulatedDepreciation;
+        const cost = toNum(a.cost);
+        const salvage = toNum(a.salvageValue);
+        const monthly = (cost - salvage) / a.usefulLifeMonths;
+        const remaining = cost - salvage - toNum(a.accumulatedDepreciation);
         if (remaining <= 0.01) continue;
         const amount = roundRp(Math.min(monthly, remaining));
         const date = new Date(periodDate.getFullYear(), periodDate.getMonth() + 1, 0, 18, 0, 0);

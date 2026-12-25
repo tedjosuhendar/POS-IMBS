@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import LoyaltyClient from "./LoyaltyClient";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -19,7 +20,7 @@ export default async function LoyaltyPage() {
   return (
     <LoyaltyClient
       customers={customers.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email, points: c.points, tier: c.tier, joinedAt: c.joinedAt.toISOString(), voucherCount: c.vouchers.length }))}
-      vouchers={vouchers.map((v) => ({ id: v.id, code: v.code, name: v.name, discountType: v.discountType, value: v.value, pointsCost: v.pointsCost, isRedeemed: v.isRedeemed, customerName: v.customer?.name || "Umum", createdAt: v.createdAt.toISOString() }))}
+      vouchers={vouchers.map((v) => ({ id: v.id, code: v.code, name: v.name, discountType: v.discountType, value: toNum(v.value), pointsCost: v.pointsCost, isRedeemed: v.isRedeemed, customerName: v.customer?.name || "Umum", createdAt: v.createdAt.toISOString() }))}
     />
   );
 }

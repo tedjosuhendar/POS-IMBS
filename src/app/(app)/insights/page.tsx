@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
-import { formatIDR, formatDate, dateKey } from "@/lib/money";
+import { formatIDR, formatDate, dateKey, toNum } from "@/lib/money";
 import { startOfDayWib, hourWib, weekdayWib } from "@/lib/time";
 import { computeMenuMargins } from "@/lib/reporting";
 import { Badge, Card, PageHeader, SectionTitle, EmptyState } from "@/components/ui";
@@ -58,7 +58,7 @@ export default async function InsightsPage() {
   }
   for (const o of orders30) {
     const k = dateKey(o.createdAt);
-    if (daily.has(k)) daily.set(k, (daily.get(k) || 0) + o.total);
+    if (daily.has(k)) daily.set(k, (daily.get(k) || 0) + toNum(o.total));
   }
 
   const last7: number[] = [];
@@ -240,7 +240,7 @@ export default async function InsightsPage() {
                     <tr key={w.name}>
                       <td className="font-medium">{w.name}</td>
                       <td className="num text-right">{w._sum.qty || 0}</td>
-                      <td className="num whitespace-nowrap text-right font-semibold">{formatIDR(w._sum.lineTotal || 0)}</td>
+                      <td className="num whitespace-nowrap text-right font-semibold">{formatIDR(toNum(w._sum.lineTotal))}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -312,7 +312,7 @@ export default async function InsightsPage() {
                 <li key={o.id} className="rounded-2xl bg-[#fbeceb]/70 px-3.5 py-3 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">{o.orderNo}</span>
-                    <span className="num font-semibold text-coral">{formatIDR(o.total, true)}</span>
+                    <span className="num font-semibold text-coral">{formatIDR(toNum(o.total), true)}</span>
                   </div>
                   <p className="mt-1 text-[11px] text-ink/55">{o.fraudNote || "Ditandai sistem"}</p>
                   <p className="num mt-0.5 text-[10px] text-ink/40">{formatDate(o.createdAt, true)} · {o.user?.name || "Sistem"}</p>

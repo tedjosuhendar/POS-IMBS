@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
 import { moveStock } from "@/lib/inventory";
 import { postJournal, INVENTORY_CODE, AP_CODE } from "@/lib/accounting";
-import { pickNo, roundRp } from "@/lib/money";
+import { pickNo, roundRp, toNum } from "@/lib/money";
 
 // Goods Receipt: stok masuk sesuai BOM/PO dan utang usaha terbentuk
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -30,8 +30,9 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       });
       for (const it of pending) {
         const qty = roundRp(it.qty - it.receivedQty);
-        totalReceived += qty * it.price;
-        await tx.goodsReceiptItem.create({ data: { grId: gr.id, itemId: it.itemId, qty, unitCost: it.price } });
+        const unitCost = toNum(it.price);
+        totalReceived += qty * unitCost;
+        await tx.goodsReceiptItem.create({ data: { grId: gr.id, itemId: it.itemId, qty, unitCost } });
         await tx.purchaseOrderItem.update({ where: { id: it.id }, data: { receivedQty: it.qty } });
         await moveStock(tx, {
           itemId: it.itemId,
@@ -41,7 +42,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           refType: "GOODS_RECEIPT",
           refId: gr.id,
           note: `Penerimaan ${gr.grNo} (${po.poNo})`,
-          unitCost: it.price,
+          unitCost,
           updateAverageCost: true,
           createdBy: user.id,
         });

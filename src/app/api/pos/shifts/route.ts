@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { postJournal, CASH_CODE, OPEX_CODE } from "@/lib/accounting";
-import { roundRp } from "@/lib/money";
+import { roundRp, toNum } from "@/lib/money";
 import { logAudit } from "@/lib/audit";
 
 export async function POST(req: Request) {
@@ -39,15 +39,15 @@ export async function POST(req: Request) {
         });
         let cashSales = 0;
         for (const o of orders) {
-          let remaining = o.total;
+          let remaining = toNum(o.total);
           for (const p of o.payments) {
-            const applied = Math.min(remaining, p.amount);
+            const applied = Math.min(remaining, toNum(p.amount));
             if (p.method === "CASH") cashSales += applied;
             remaining -= applied;
           }
         }
         cashSales = roundRp(cashSales);
-        const expectedCash = roundRp(shift.openingCash + cashSales);
+        const expectedCash = roundRp(toNum(shift.openingCash) + cashSales);
         const closingCash = roundRp(num(body.closingCash));
         if (closingCash < 0) throw new Error("Kas dihitung tidak boleh negatif");
         const difference = roundRp(closingCash - expectedCash);

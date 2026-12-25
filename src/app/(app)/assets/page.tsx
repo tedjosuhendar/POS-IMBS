@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
-import { periodKey } from "@/lib/money";
+import { periodKey, toNum } from "@/lib/money";
 import AssetsClient from "./AssetsClient";
 
 export const dynamic = "force-dynamic";
@@ -33,15 +33,15 @@ export default async function AssetsPage() {
         name: a.name,
         category: a.category,
         purchaseDate: a.purchaseDate.toISOString(),
-        cost: a.cost,
-        salvageValue: a.salvageValue,
+        cost: toNum(a.cost),
+        salvageValue: toNum(a.salvageValue),
         usefulLifeMonths: a.usefulLifeMonths,
-        accumulatedDepreciation: a.accumulatedDepreciation,
+        accumulatedDepreciation: toNum(a.accumulatedDepreciation),
         status: a.status,
-        saleValue: a.saleValue,
+        saleValue: a.saleValue == null ? null : toNum(a.saleValue),
         disposedAt: a.disposedAt?.toISOString() || null,
-        depreciations: a.depreciations.map((d) => ({ id: d.id, period: d.period, amount: d.amount, journalNo: d.journalNo })),
-        maintenances: a.maintenances.map((m) => ({ id: m.id, date: m.date.toISOString(), description: m.description, cost: m.cost })),
+        depreciations: a.depreciations.map((d) => ({ id: d.id, period: d.period, amount: toNum(d.amount), journalNo: d.journalNo })),
+        maintenances: a.maintenances.map((m) => ({ id: m.id, date: m.date.toISOString(), description: m.description, cost: toNum(m.cost) })),
       }))}
     />
   );

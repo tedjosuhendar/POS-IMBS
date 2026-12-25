@@ -4,6 +4,7 @@ import { getBranches } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import SettingsClient from "./SettingsClient";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -29,8 +30,8 @@ export default async function SettingsPage() {
       branches={branches.map((b) => ({ id: b.id, code: b.code, name: b.name, type: b.type, address: b.address, phone: b.phone, taxRate: b.taxRate, serviceRate: b.serviceRate }))}
       users={users.map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, isActive: u.isActive, branchName: u.branch?.name || "Semua cabang" }))}
       categories={categories.map((c) => ({ id: c.id, name: c.name }))}
-      menus={menus.map((m) => ({ id: m.id, sku: m.sku, name: m.name, categoryName: m.category.name, price: m.price, isActive: m.isActive, dailyStockLimit: m.dailyStockLimit, isPackage: m.isPackage }))}
-      promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: p.value, minPurchase: p.minPurchase, channel: p.channel, branchId: p.branchId, freeItemId: p.freeItemId, isActive: p.isActive }))}
+      menus={menus.map((m) => ({ id: m.id, sku: m.sku, name: m.name, categoryName: m.category.name, price: toNum(m.price), isActive: m.isActive, dailyStockLimit: m.dailyStockLimit, isPackage: m.isPackage }))}
+      promos={promos.map((p) => ({ id: p.id, name: p.name, type: p.type, value: toNum(p.value), minPurchase: toNum(p.minPurchase), channel: p.channel, branchId: p.branchId, freeItemId: p.freeItemId, isActive: p.isActive }))}
     />
   );
 }

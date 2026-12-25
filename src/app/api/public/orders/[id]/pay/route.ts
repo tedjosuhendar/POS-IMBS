@@ -1,10 +1,11 @@
 import { prisma } from "@/lib/prisma";
-import { errorResponse, fail, num, ok, str } from "@/lib/api";
+import { errorResponse, fail, ok, str } from "@/lib/api";
 import { verifyPublicOrderToken } from "@/lib/auth";
 import { finalizeOrderPaid } from "@/lib/payments";
 import { getGatewayConfig, getGatewayInfoMethods } from "@/lib/midtrans";
 import { paymentView, startGatewayCharge } from "@/lib/gateway";
 import { clientIp, hit } from "@/lib/rate-limit";
+import { toNum } from "@/lib/money";
 
 // Pelunasan mandiri tamu (QR meja / kiosk) tanpa login staf; keaslian dicek lewat token pesanan.
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -38,11 +39,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
       if (fresh.status === "CANCELLED") throw new Error("Pesanan sudah dibatalkan");
       const now = new Date();
       await tx.payment.updateMany({ where: { orderId: fresh.id, status: "PENDING" }, data: { status: "CANCELLED", lastSyncedAt: now } });
-      await tx.payment.create({ data: { orderId: fresh.id, method, amount: fresh.total, status: "SETTLED", provider: "SIMULATE", reference: `PUB-${fresh.orderNo}`, paidAt: now } });
+      const total = toNum(fresh.total);
+      await tx.payment.create({ data: { orderId: fresh.id, method, amount: total, status: "SETTLED", provider: "SIMULATE", reference: `PUB-${fresh.orderNo}`, paidAt: now } });
       return finalizeOrderPaid(tx, {
         order: fresh,
-        applied: [{ method, amount: fresh.total }],
-        paidTotal: fresh.total,
+        applied: [{ method, amount: total }],
+        paidTotal: total,
         change: 0,
         at: now,
         userId: null,
@@ -53,6 +55,3 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     return errorResponse(e);
   }
 }
-
-// Dipakai agar `num` tetap terpakai bila payload ditambah nominal di masa depan.
-void num;

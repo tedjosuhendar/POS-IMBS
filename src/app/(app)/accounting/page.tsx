@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
-import { periodKey, roundRp } from "@/lib/money";
+import { periodKey, roundRp, toNum } from "@/lib/money";
 import { dateKey, monthRangeWib } from "@/lib/time";
 import AccountingClient from "./AccountingClient";
 
@@ -40,8 +40,8 @@ export default async function AccountingPage() {
   const sums = new Map<string, { debit: number; credit: number }>();
   for (const l of lines) {
     const cur = sums.get(l.accountId) || { debit: 0, credit: 0 };
-    cur.debit += l.debit;
-    cur.credit += l.credit;
+    cur.debit += toNum(l.debit);
+    cur.credit += toNum(l.credit);
     sums.set(l.accountId, cur);
   }
   const coa = accounts.map((a) => {
@@ -80,7 +80,7 @@ export default async function AccountingPage() {
   let investing = 0;
   let other = 0;
   for (const e of cashEntries) {
-    const delta = e.lines.filter((l) => l.account.code === "1001" || l.account.code === "1002").reduce((s, l) => s + l.debit - l.credit, 0);
+    const delta = e.lines.filter((l) => l.account.code === "1001" || l.account.code === "1002").reduce((s, l) => s + toNum(l.debit) - toNum(l.credit), 0);
     if (Math.abs(delta) < 0.01) continue;
     if (e.refType === "ASSET" || e.type === "DEPRECIATION" || e.memo.toLowerCase().includes("aset")) investing += delta;
     else if (e.type === "MANUAL") other += delta;
@@ -88,17 +88,17 @@ export default async function AccountingPage() {
   }
   const cashFlow = { operating: roundRp(operating), investing: roundRp(investing), other: roundRp(other), net: roundRp(operating + investing + other) };
 
-  const vatOut = monthOrders.reduce((s, o) => s + o.tax, 0);
-  const dpp = monthOrders.reduce((s, o) => s + (o.subtotal - o.discountTotal), 0);
-  const vatIn = monthReceipts.reduce((s, gr) => s + gr.items.reduce((x, i) => x + i.qty * i.unitCost, 0), 0) * 0.11;
+  const vatOut = monthOrders.reduce((s, o) => s + toNum(o.tax), 0);
+  const dpp = monthOrders.reduce((s, o) => s + (toNum(o.subtotal) - toNum(o.discountTotal)), 0);
+  const vatIn = monthReceipts.reduce((s, gr) => s + gr.items.reduce((x, i) => x + i.qty * toNum(i.unitCost), 0), 0) * 0.11;
 
   // Rekap PPN harian bulan ini (batas hari WIB) untuk ekspor CSV CORETAX
   const vatByDay = new Map<string, { dpp: number; ppn: number }>();
   for (const o of monthOrders) {
     const key = dateKey(o.createdAt);
     const cur = vatByDay.get(key) || { dpp: 0, ppn: 0 };
-    cur.dpp += o.subtotal - o.discountTotal;
-    cur.ppn += o.tax;
+    cur.dpp += toNum(o.subtotal) - toNum(o.discountTotal);
+    cur.ppn += toNum(o.tax);
     vatByDay.set(key, cur);
   }
 
@@ -116,7 +116,7 @@ export default async function AccountingPage() {
         type: e.type,
         memo: e.memo,
         refType: e.refType,
-        lines: e.lines.map((l) => ({ id: l.id, code: l.account.code, name: l.account.name, debit: l.debit, credit: l.credit })),
+        lines: e.lines.map((l) => ({ id: l.id, code: l.account.code, name: l.account.name, debit: toNum(l.debit), credit: toNum(l.credit) })),
       }))}
       tax={{ vatOut, vatIn, dpp, vatByDay: [...vatByDay.entries()].sort((a, b) => a[0].localeCompare(b[0])) }}
       balanceSheet={balanceSheet}

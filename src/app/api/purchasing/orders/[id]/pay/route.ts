@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { postJournal, AP_CODE, CASH_CODE, BANK_CODE } from "@/lib/accounting";
-import { pickNo, roundRp } from "@/lib/money";
+import { pickNo, roundRp, toNum } from "@/lib/money";
 
 // Purchase Payment / Release Payment
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -14,7 +14,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const result = await prisma.$transaction(async (tx) => {
       const po = await tx.purchaseOrder.findUniqueOrThrow({ where: { id } });
       assertBranch(user, po.branchId);
-      const remaining = roundRp(po.total - po.paidAmount);
+      const remaining = roundRp(toNum(po.total) - toNum(po.paidAmount));
       if (remaining <= 0.01) throw new Error("PO ini sudah lunas");
       const amount = roundRp(Math.min(num(body.amount, remaining), remaining));
       if (amount <= 0) throw new Error("Jumlah pembayaran harus lebih dari 0");

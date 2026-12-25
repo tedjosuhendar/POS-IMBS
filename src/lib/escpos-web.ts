@@ -77,5 +77,9 @@ export async function sendEscPos(data: Uint8Array) {
 export function printerErrorMessage(e: unknown) {
   const msg = e instanceof Error ? e.message : "Gagal mencetak";
   if (/cancel|No device selected/i.test(msg)) return "Pemilihan printer dibatalkan";
+  if (/user gesture/i.test(msg)) return "Klik tombol printer sekali lagi untuk memilih perangkat.";
+  if (/not found|No device/i.test(msg)) return "Printer tidak ditemukan. Pastikan kabel USB terpasang.";
+  if (/access|denied|security|permission|not allowed/i.test(msg)) return "Akses printer ditolak. Periksa izin USB di browser.";
+  if (/busy|in use|claim/i.test(msg)) return "Printer sedang dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi.";
   return msg;
 }

@@ -47,7 +47,7 @@ Next.js App Router  ──►  Server Component: baca data langsung via Prisma (
 prisma/schema.prisma        Skema pusat (37 model)
 prisma/migrations/          Migrasi SQL PostgreSQL (prisma migrate deploy)
 prisma/seed.ts              Data contoh 3 cabang, 14 hari transaksi, COA, aset, dll.
-scripts/smoke.ts            Uji asap 113 pemeriksaan terhadap server berjalan
+scripts/smoke.ts            Uji asap 122 pemeriksaan terhadap server berjalan
 scripts/payment-check.ts    Uji gateway QRIS/VA dengan server Midtrans tiruan lokal
 src/lib/orders.ts           Inti transaksi penjualan
 src/lib/inventory.ts        Ledger stok, konsumsi BOM, produksi
@@ -70,7 +70,7 @@ docs/ARSITEKTUR.md          Dokumen ini
 
 ## 3. Database
 
-Database: **PostgreSQL 16+** (lokal, Docker, atau hosting terkelola). Skema dikelola lewat migrasi di `prisma/migrations/` dengan `prisma migrate deploy` (`npm run db:deploy`); saat mengubah skema, buat migrasi baru dengan `npx prisma migrate dev --name <nama>`. Untuk data uang, kolom `Float` masih dipakai; untuk produksi jangka panjang pertimbangkan `Decimal(18,2)`.
+Database: **PostgreSQL 16+** (lokal, Docker, atau hosting terkelola). Skema dikelola lewat migrasi di `prisma/migrations/` dengan `prisma migrate deploy` (`npm run db:deploy`); saat mengubah skema, buat migrasi baru dengan `npx prisma migrate dev --name <nama>`. Kolom uang memakai `Decimal(18,2)` (migrasi `20261225060000_money_decimal`); pembulatan, konversi, dan pajak terpusat di `src/lib/money.ts`.
 
 ### 3.1 Peta model (37 model)
 
@@ -254,7 +254,7 @@ Mode dipilih lewat env: `PAYMENT_GATEWAY=simulate` (default, demo) atau `midtran
 | Area | Status sekarang | Langkah menuju produksi |
 |---|---|---|
 | Database | PostgreSQL + migrasi (`prisma migrate deploy`); sudah berjalan di Postgres 16. | Tambahkan connection pooling (PgBouncer/Neon pooler) dan indeks tambahan sesuai volume data produksi. |
-| Uang | `Float` dengan pembulatan | Ubah ke `Decimal(18,2)` dan pembulatan eksplisit di satu tempat. |
+| Uang | `Decimal(18,2)` dengan `roundRp`/`toNum`/`calcOrderAmounts` terpusat (selesai) | Jaga agar semua perhitungan uang baru memakai modul `src/lib/money.ts`. |
 | QRIS, VA | Terhubung Midtrans Core API (sandbox/produksi) lewat `PAYMENT_GATEWAY=midtrans`: charge, webhook bertanda tangan, polling status, pembatalan, status OVERPAID. Mode `simulate` tetap jadi default demo. Belum diuji terhadap akun Midtrans sandbox sungguhan (tanpa kunci). | Isi kunci sandbox, daftarkan URL webhook, uji end-to-end di sandbox, lalu produksi. Pertimbangkan rekonsiliasi terjadwal untuk notifikasi yang terlewat. |
 | Dompet digital, EDC | Tercatat sebagai metode pembayaran tunai/non-tunai di kasir; belum ada panggilan ke penyedia | Tambahkan `payment_type` Midtrans (gopay/shopeepay/card) di `startGatewayCharge` bila diperlukan. |
 | GoFood, GrabFood, ShopeeFood | Kanal tersedia di POS dan laporan; belum ada integrasi API platform | Tambahkan adaptor penarikan pesanan dan penutupan settlement per kanal. |
@@ -283,7 +283,7 @@ Akun demo (sandi `demo1234`): `admin@imbs.id` (Super Admin), `adminpos@imbs.id`,
 
 ## 8. Catatan tinjauan ulang
 
-Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 113/113 dan `npm run check:payments` 40/40):
+Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 122/122 dan `npm run check:payments` 40/40):
 
 - **RBAC:** peran KITCHEN tidak lagi bisa melunasi pesanan, membuka/menutup shift, atau mengubah meja (hanya `guard("pos")`); pindah meja lewat PATCH pesanan juga butuh peran POS.
 - **Batas cabang:** KASIR tidak bisa melunasi, charge, split, atau memindahkan pesanan/meja/shift cabang lain; shift POS selalu ditentukan server, bukan dari klien.

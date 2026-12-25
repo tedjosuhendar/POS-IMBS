@@ -1,5 +1,5 @@
 import { Prisma } from "@prisma/client";
-import { roundRp } from "./money";
+import { roundRp, toNum } from "./money";
 
 type Tx = Prisma.TransactionClient;
 
@@ -19,14 +19,14 @@ export async function moveStock(
   }
 ) {
   const item = await tx.stockItem.findUniqueOrThrow({ where: { id: opts.itemId } });
-  let unitCost = opts.unitCost ?? item.cost;
+  let unitCost = opts.unitCost ?? toNum(item.cost);
   if (opts.qty > 0 && opts.updateAverageCost && opts.unitCost !== undefined) {
     const bal = await tx.stockBalance.findUnique({
       where: { itemId_branchId: { itemId: opts.itemId, branchId: opts.branchId } },
     });
     const oldQty = bal?.qty ?? 0;
     if (oldQty > 0) {
-      unitCost = roundRp((oldQty * item.cost + opts.qty * opts.unitCost) / (oldQty + opts.qty));
+      unitCost = roundRp((oldQty * toNum(item.cost) + opts.qty * opts.unitCost) / (oldQty + opts.qty));
     } else {
       unitCost = roundRp(opts.unitCost);
     }

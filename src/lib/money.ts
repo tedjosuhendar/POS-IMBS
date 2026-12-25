@@ -1,5 +1,40 @@
 export const roundRp = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
 
+/** Nilai uang dari database (Decimal), string, atau number menjadi number biasa. */
+export type MoneyLike = unknown;
+
+export function toNum(v: MoneyLike, fallback = 0): number {
+  if (v == null) return fallback;
+  if (typeof v === "number" || typeof v === "string") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  const obj = v as { toNumber?: () => number };
+  const n = typeof obj.toNumber === "function" ? obj.toNumber() : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Satu tempat untuk pembulatan pajak & service charge pesanan.
+ * PPN dihitung dari (subtotal bersih + service charge); total dibulatkan ke rupiah penuh.
+ */
+export function calcOrderAmounts(input: {
+  subtotal: number;
+  discount?: number;
+  serviceRate?: number;
+  taxRate?: number;
+  dineIn?: boolean;
+}) {
+  const subtotal = roundRp(Math.max(0, input.subtotal));
+  const discountTotal = roundRp(Math.min(subtotal, Math.max(0, input.discount || 0)));
+  const netSubtotal = roundRp(subtotal - discountTotal);
+  const serviceCharge = input.dineIn === false ? 0 : roundRp((netSubtotal * (input.serviceRate || 0)) / 100);
+  const tax = roundRp((netSubtotal + serviceCharge) * ((input.taxRate || 0) / 100));
+  const rawTotal = roundRp(netSubtotal + serviceCharge + tax);
+  const total = Math.round(rawTotal);
+  return { subtotal, discountTotal, netSubtotal, serviceCharge, tax, rounding: roundRp(total - rawTotal), total };
+}
+
 export function formatIDR(n: number, compact = false) {
   if (compact) {
     if (Math.abs(n) >= 1_000_000_000) return `Rp ${(n / 1_000_000_000).toFixed(1).replace(".", ",")} M`;

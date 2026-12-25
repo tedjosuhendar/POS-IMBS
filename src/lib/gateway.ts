@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import { finalizeOrderPaid } from "./payments";
+import { toNum } from "./money";
 import {
   getGatewayConfig,
   chargeQris,
@@ -39,7 +40,7 @@ export function paymentView(p: PaymentRow, orderNo: string): GatewayPaymentView 
     orderId: p.orderId,
     orderNo,
     method: p.method,
-    amount: p.amount,
+    amount: toNum(p.amount),
     status: p.status,
     provider: p.provider,
     transactionId: p.transactionId,
@@ -135,7 +136,7 @@ export async function startGatewayCharge(input: { orderId: string; method: Gatew
         data: {
           orderId: order.id,
           method,
-          amount: order.total,
+          amount: toNum(order.total),
           status: "PENDING",
           provider: "MIDTRANS",
           merchantOrderId,
@@ -159,13 +160,14 @@ export async function startGatewayCharge(input: { orderId: string; method: Gatew
   const order = prep.order;
   void cancelProviderAttempts(prep.staleIds);
 
+  const chargeAmount = toNum(payment.amount);
   const charged = method === "QRIS"
-    ? await chargeQris(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, customerName: order.customerName })
+    ? await chargeQris(cfg, { orderId: payment.merchantOrderId!, amount: chargeAmount, customerName: order.customerName })
     : method === "VA"
-      ? await chargeVa(cfg, { orderId: payment.merchantOrderId!, amount: payment.amount, bank, customerName: order.customerName })
+      ? await chargeVa(cfg, { orderId: payment.merchantOrderId!, amount: chargeAmount, bank, customerName: order.customerName })
       : await chargeEwallet(cfg, {
           orderId: payment.merchantOrderId!,
-          amount: payment.amount,
+          amount: chargeAmount,
           channel: method === "GOPAY" ? "gopay" : "shopeepay",
           customerName: order.customerName,
         });
@@ -206,7 +208,7 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
 
       // Jangan percaya nominal yang berbeda dari tagihan tersimpan.
       const gross = Number(payload.gross_amount);
-      if (Number.isFinite(gross) && Math.abs(gross - payment.amount) > 0.01) {
+      if (Number.isFinite(gross) && Math.abs(gross - toNum(payment.amount)) > 0.01) {
         console.error(`[gateway] nominal tidak cocok untuk ${payment.merchantOrderId}: provider=${String(payload.gross_amount)} lokal=${payment.amount}`);
         await tx.payment.update({ where: { id: payment.id }, data: { lastSyncedAt: new Date() } });
         return { changed: false, state: "IGNORED", orderId: order.id };
@@ -243,8 +245,8 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
         });
         await finalizeOrderPaid(tx, {
           order,
-          applied: [{ method: payment.method, amount: payment.amount }],
-          paidTotal: order.total,
+          applied: [{ method: payment.method, amount: toNum(payment.amount) }],
+          paidTotal: toNum(order.total),
           change: 0,
           at: now,
           userId: null,

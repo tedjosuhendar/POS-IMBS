@@ -3,7 +3,7 @@ import { getSession } from "@/lib/auth";
 import { getActiveBranch, getBranches } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
-import { periodKey } from "@/lib/money";
+import { periodKey, toNum } from "@/lib/money";
 import FinanceClient from "./FinanceClient";
 
 export const dynamic = "force-dynamic";
@@ -28,12 +28,12 @@ export default async function FinancePage() {
   ]);
 
   const accMap = new Map(accounts.map((a) => [a.id, a]));
-  const sumBy = (lines: { accountId: string; debit: number; credit: number }[], type: string) => {
+  const sumBy = (lines: { accountId: string; debit: unknown; credit: unknown }[], type: string) => {
     let total = 0;
     for (const l of lines) {
       const a = accMap.get(l.accountId);
       if (!a || a.type !== type) continue;
-      total += a.type === "REVENUE" ? l.credit - l.debit : l.debit - l.credit;
+      total += a.type === "REVENUE" ? toNum(l.credit) - toNum(l.debit) : toNum(l.debit) - toNum(l.credit);
     }
     return total;
   };
@@ -44,7 +44,7 @@ export default async function FinancePage() {
   const cashAccountIds = accounts.filter((a) => a.isCash).map((a) => a.id);
   let cashBankBalance = 0;
   for (const l of allLines) {
-    if (cashAccountIds.includes(l.accountId)) cashBankBalance += l.debit - l.credit;
+    if (cashAccountIds.includes(l.accountId)) cashBankBalance += toNum(l.debit) - toNum(l.credit);
   }
 
   return (
@@ -54,8 +54,8 @@ export default async function FinancePage() {
       period={period}
       cashBankBalance={cashBankBalance}
       pl={{ revenue, cogs, expense, grossProfit: revenue - cogs, netProfit: revenue - cogs - expense }}
-      transactions={transactions.map((t) => ({ id: t.id, trxNo: t.trxNo, type: t.type, category: t.category, amount: t.amount, method: t.method, note: t.note, createdAt: t.createdAt.toISOString() }))}
-      budgets={budgets.map((b) => ({ id: b.id, code: b.code, name: b.name, period: b.period, branchName: b.branch?.name || "Kantor pusat", costCenter: b.costCenter, amount: b.amount, usedAmount: b.usedAmount }))}
+      transactions={transactions.map((t) => ({ id: t.id, trxNo: t.trxNo, type: t.type, category: t.category, amount: toNum(t.amount), method: t.method, note: t.note, createdAt: t.createdAt.toISOString() }))}
+      budgets={budgets.map((b) => ({ id: b.id, code: b.code, name: b.name, period: b.period, branchName: b.branch?.name || "Kantor pusat", costCenter: b.costCenter, amount: toNum(b.amount), usedAmount: toNum(b.usedAmount) }))}
     />
   );
 }

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { prisma } from "@/lib/prisma";
 import SelfOrderClient from "@/components/SelfOrderClient";
 import { publicGatewayInfo } from "@/lib/midtrans";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -57,7 +58,7 @@ export default async function KioskPage({ searchParams }: { searchParams: Promis
               id: m.id,
               name: m.name,
               description: m.description,
-              price: m.branchItems[0]?.price ?? m.price,
+              price: toNum(m.branchItems[0]?.price ?? m.price),
               icon: m.icon,
               color: m.color,
               isPackage: m.isPackage,
@@ -66,7 +67,7 @@ export default async function KioskPage({ searchParams }: { searchParams: Promis
                 name: g.name,
                 minSelect: g.minSelect,
                 maxSelect: g.maxSelect,
-                options: g.options.map((o) => ({ menuItemId: o.componentId, name: o.component.name, extraPrice: o.extraPrice })),
+                options: g.options.map((o) => ({ menuItemId: o.componentId, name: o.component.name, extraPrice: toNum(o.extraPrice) })),
               })),
             })),
           }))}

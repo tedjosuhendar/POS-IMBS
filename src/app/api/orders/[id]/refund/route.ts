@@ -5,7 +5,7 @@ import { postJournal, CASH_CODE, BANK_CODE, SALES_REVENUE_CODE, VAT_OUT_CODE, CO
 import { restockOrderItem } from "@/lib/inventory";
 import { cancelProviderAttempts, markPendingCancelled } from "@/lib/gateway";
 import { logAudit } from "@/lib/audit";
-import { pickNo, roundRp } from "@/lib/money";
+import { pickNo, roundRp, toNum } from "@/lib/money";
 
 const REFUND_METHODS = ["CASH", "TRANSFER"];
 
@@ -64,9 +64,12 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           }
           stockCost = roundRp(stockCost);
         }
-        const cogsReversal = restock ? Math.min(fresh.cogs, stockCost || fresh.cogs) : 0;
+        const total = toNum(fresh.total);
+        const tax = toNum(fresh.tax);
+        const cogs = toNum(fresh.cogs);
+        const cogsReversal = restock ? Math.min(cogs, stockCost || cogs) : 0;
         const creditAccount = method === "CASH" ? CASH_CODE : BANK_CODE;
-        const revenue = roundRp(fresh.total - fresh.tax);
+        const revenue = roundRp(total - tax);
         const entry = await postJournal(tx, {
           branchId: fresh.branchId,
           date: now,
@@ -76,8 +79,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           createdBy: user.id,
           lines: [
             ...(revenue ? [{ code: SALES_REVENUE_CODE, debit: revenue }] : []),
-            ...(fresh.tax ? [{ code: VAT_OUT_CODE, debit: fresh.tax }] : []),
-            { code: creditAccount, credit: fresh.total },
+            ...(tax ? [{ code: VAT_OUT_CODE, debit: tax }] : []),
+            { code: creditAccount, credit: total },
             ...(cogsReversal ? [{ code: INVENTORY_CODE, debit: cogsReversal }] : []),
             ...(cogsReversal ? [{ code: COGS_CODE, credit: cogsReversal }] : []),
           ],
@@ -87,7 +90,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         if (fresh.customerId) {
           const customer = await tx.customer.findUnique({ where: { id: fresh.customerId } });
           if (customer) {
-            const points = Math.max(0, customer.points - Math.floor(fresh.total / 10000));
+            const points = Math.max(0, customer.points - Math.floor(total / 10000));
             await tx.customer.update({ where: { id: customer.id }, data: { points } });
           }
         }
@@ -97,7 +100,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
             refundNo: pickNo("RF"),
             orderId: fresh.id,
             branchId: fresh.branchId,
-            amount: fresh.total,
+            amount: total,
             reason,
             method,
             restock,
@@ -122,7 +125,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
           action: "REFUND",
           entity: "Order",
           entityId: fresh.id,
-          detail: { orderNo: fresh.orderNo, amount: fresh.total, reason, restock, approvedBy: approver.email, journalNo: entry?.journalNo },
+          detail: { orderNo: fresh.orderNo, amount: total, reason, restock, approvedBy: approver.email, journalNo: entry?.journalNo },
         });
         return { refund, journalNo: entry?.journalNo || null };
       },

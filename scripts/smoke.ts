@@ -1,5 +1,7 @@
 /* Uji asap alur inti terhadap server yang berjalan (http://localhost:3000). */
 import { PrismaClient } from "@prisma/client";
+import { calcOrderAmounts, toNum } from "../src/lib/money";
+import { printerErrorMessage } from "../src/lib/escpos-web";
 import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dateKey as wibDateKey } from "../src/lib/time";
@@ -78,10 +80,13 @@ async function main() {
   const journals = await prisma.journalEntry.findMany({ where: { refType: "ORDER", refId: order.id }, include: { lines: true } });
   check("jurnal penjualan terbentuk", journals.length === 1);
   const jl = journals[0]?.lines || [];
-  const dr = jl.reduce((s, l) => s + l.debit, 0);
-  const cr = jl.reduce((s, l) => s + l.credit, 0);
+  const dr = jl.reduce((s, l) => s + toNum(l.debit), 0);
+  const cr = jl.reduce((s, l) => s + toNum(l.credit), 0);
   check("jurnal seimbang", Math.abs(dr - cr) < 0.01 && dr > 0, `Dr ${dr} Cr ${cr}`);
-  check("PPN keluaran 6.160", jl.some((l) => l.credit === 6160), JSON.stringify(jl.map((l) => [l.debit, l.credit])));
+  check("PPN keluaran 6.160", jl.some((l) => toNum(l.credit) === 6160), JSON.stringify(jl.map((l) => [l.debit, l.credit])));
+  check("nominal pesanan dari API berupa number", typeof order?.total === "number" && typeof order?.tax === "number", `total=${typeof order?.total} tax=${typeof order?.tax}`);
+  const taxCalc = calcOrderAmounts({ subtotal: 56000, serviceRate: 5, taxRate: 11, dineIn: true });
+  check("modul pajak terpusat: 56.000 + service 5% + PPN 11% = 65.268", taxCalc.serviceCharge === 2800 && taxCalc.tax === 6468 && taxCalc.total === 65268, JSON.stringify(taxCalc));
 
   console.log("2. QR self-order → dilunasi kasir");
   const qrRes = await api("/api/public/orders", "", "POST", {
@@ -100,9 +105,9 @@ async function main() {
   const qrJournal = await prisma.journalEntry.count({ where: { refType: "ORDER", refId: qrOrder.id } });
   check("jurnal pelunasan terbentuk", qrJournal === 1);
   const qrFull = await prisma.order.findUniqueOrThrow({ where: { id: qrOrder.id } });
-  check("HPP tersimpan di pesanan", qrFull.cogs > 0, `cogs=${qrFull.cogs}`);
+  check("HPP tersimpan di pesanan", toNum(qrFull.cogs) > 0, `cogs=${qrFull.cogs}`);
   const qrJournalRow = await prisma.journalEntry.findFirst({ where: { refType: "ORDER", refId: qrOrder.id }, include: { lines: true } });
-  check("jurnal pelunasan memuat HPP", !!qrJournalRow && qrJournalRow.lines.some((l) => l.debit === qrFull.cogs && l.debit > 0));
+  check("jurnal pelunasan memuat HPP", !!qrJournalRow && qrJournalRow.lines.some((l) => toNum(l.debit) === toNum(qrFull.cogs) && toNum(l.debit) > 0));
 
   console.log("2b. Keamanan: pemisahan peran, cabang kasir, validasi paket");
   const qr2 = await api("/api/public/orders", "", "POST", {
@@ -200,7 +205,7 @@ async function main() {
   check("total tagihan pisahan benar (service 5% + PPN 11%)", splitRes.data.created?.total === expectedMoved, `got ${splitRes.data.created?.total} expected ${expectedMoved}`);
   const billAfter = await prisma.order.findUniqueOrThrow({ where: { id: bill.id } });
   const movedAfter = await prisma.order.findUniqueOrThrow({ where: { id: splitRes.data.created.id } });
-  check("HPP teralokasi saat split bill", movedAfter.cogs > 0 && Math.abs(movedAfter.cogs + billAfter.cogs - bill.cogs) < 0.01, `${bill.cogs} → ${movedAfter.cogs} + ${billAfter.cogs}`);
+  check("HPP teralokasi saat split bill", toNum(movedAfter.cogs) > 0 && Math.abs(toNum(movedAfter.cogs) + toNum(billAfter.cogs) - toNum(bill.cogs)) < 0.01, `${bill.cogs} → ${movedAfter.cogs} + ${billAfter.cogs}`);
 
   console.log("4. Purchasing: PO → terima barang → bayar");
   const stockBefore = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
@@ -215,7 +220,7 @@ async function main() {
   check("buat PO 200", poRes.status === 200, JSON.stringify(poRes.data).slice(0, 200));
   const po = poRes.data.po;
   const budgetAfter = (await prisma.budget.findUniqueOrThrow({ where: { id: budget.id } })).usedAmount;
-  check("anggaran terpotong 260.000", Math.abs(budgetAfter - budgetBefore - 260000) < 0.01, `${budgetBefore} → ${budgetAfter}`);
+  check("anggaran terpotong 260.000", Math.abs(toNum(budgetAfter) - toNum(budgetBefore) - 260000) < 0.01, `${budgetBefore} → ${budgetAfter}`);
   const overBudget = await api("/api/purchasing/orders", admin, "POST", {
     branchId: kemang.id,
     supplierId: supplier.id,
@@ -232,11 +237,11 @@ async function main() {
   const stockAfterReceipt = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
   check("stok bertambah 1000", Math.abs(stockAfterReceipt - stockBefore - 1000) < 0.001);
   const grJournal = await prisma.journalEntry.findFirst({ where: { refType: "GOODS_RECEIPT", refId: grRes.data.gr.id }, include: { lines: true } });
-  check("jurnal GR: Dr persediaan / Cr utang", !!grJournal && grJournal.lines.some((l) => l.debit === 260000) && grJournal.lines.some((l) => l.credit === 260000));
+  check("jurnal GR: Dr persediaan / Cr utang", !!grJournal && grJournal.lines.some((l) => toNum(l.debit) === 260000) && grJournal.lines.some((l) => toNum(l.credit) === 260000));
   const poPayRes = await api(`/api/purchasing/orders/${po.id}/pay`, admin, "POST", { amount: 260000, method: "TRANSFER" });
   check("bayar PO 200", poPayRes.status === 200, JSON.stringify(poPayRes.data).slice(0, 200));
   const poAfter = await prisma.purchaseOrder.findUniqueOrThrow({ where: { id: po.id } });
-  check("PO lunas", Math.abs(poAfter.paidAmount - 260000) < 0.01);
+  check("PO lunas", Math.abs(toNum(poAfter.paidAmount) - 260000) < 0.01);
 
   console.log("5. Produksi BOM bertingkat: Sambal Geprek (bahan setengah jadi)");
   const bomSambal = await prisma.bom.findFirstOrThrow({ where: { productType: "STOCK", productId: sambal.id } });
@@ -258,7 +263,7 @@ async function main() {
   check("penyusutan 200", depRes.status === 200, JSON.stringify(depRes.data).slice(0, 200));
   check("ada aset yang disusutkan", (depRes.data.count || 0) > 0, JSON.stringify(depRes.data));
   const depJournal = await prisma.journalEntry.findFirst({ where: { type: "DEPRECIATION", date: { gte: new Date(`${nextPeriod}-01T00:00:00`) } }, include: { lines: true } });
-  check("jurnal penyusutan Dr beban / Cr akumulasi", !!depJournal && depJournal.lines.some((l) => l.debit > 0) && depJournal.lines.some((l) => l.credit > 0));
+  check("jurnal penyusutan Dr beban / Cr akumulasi", !!depJournal && depJournal.lines.some((l) => toNum(l.debit) > 0) && depJournal.lines.some((l) => toNum(l.credit) > 0));
 
   console.log("7. Loyalitas: tukar poin → voucher");
   const nadia = await prisma.customer.findUniqueOrThrow({ where: { phone: "081210001001" } });
@@ -280,18 +285,20 @@ async function main() {
   check("refund tanpa PIN ditolak", noPinRefund.status === 400, `status ${noPinRefund.status}`);
   const wrongPinRefund = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke PIN salah", managerPin: "9999" });
   check("refund dengan PIN manajer salah ditolak (403)", wrongPinRefund.status === 403, `status ${wrongPinRefund.status}`);
+  const kitchenRefund = await api(`/api/orders/${order.id}/refund`, dapur, "POST", { reason: "Smoke dapur", managerPin: "1111" });
+  check("dapur tidak boleh melakukan refund (403)", kitchenRefund.status === 403, `status ${kitchenRefund.status}`);
   const stockBeforeRefund = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
   const refundRes = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke salah input", managerPin: "1111", restock: true, method: "CASH" });
   check("refund dengan PIN manajer benar 200", refundRes.status === 200 && !!refundRes.data.refund?.refundNo, JSON.stringify(refundRes.data).slice(0, 200));
   const orderRefunded = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
-  check("pesanan ditandai REFUNDED + CANCELLED", orderRefunded.paymentStatus === "REFUNDED" && orderRefunded.status === "CANCELLED" && orderRefunded.refundTotal === order.total);
+  check("pesanan ditandai REFUNDED + CANCELLED", orderRefunded.paymentStatus === "REFUNDED" && orderRefunded.status === "CANCELLED" && toNum(orderRefunded.refundTotal) === toNum(order.total));
   check("refund tersimpan di tabel Refund", (await prisma.refund.count({ where: { orderId: order.id } })) === 1);
   const stockAfterRefund = (await prisma.stockBalance.findUnique({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } }))!.qty;
   check("stok biji kopi kembali 36 gram setelah refund", Math.abs(stockAfterRefund - stockBeforeRefund - 36) < 0.001, `${stockBeforeRefund} → ${stockAfterRefund}`);
   const refundJournal = await prisma.journalEntry.findFirst({ where: { refType: "REFUND", refId: order.id }, include: { lines: true } });
-  const rDr = (refundJournal?.lines || []).reduce((s, l) => s + l.debit, 0);
-  const rCr = (refundJournal?.lines || []).reduce((s, l) => s + l.credit, 0);
-  check("jurnal balik refund seimbang & memuat pendapatan", !!refundJournal && Math.abs(rDr - rCr) < 0.01 && (refundJournal.lines || []).some((l) => l.debit === order.total - order.tax), `Dr ${rDr} Cr ${rCr}`);
+  const rDr = (refundJournal?.lines || []).reduce((s, l) => s + toNum(l.debit), 0);
+  const rCr = (refundJournal?.lines || []).reduce((s, l) => s + toNum(l.credit), 0);
+  check("jurnal balik refund seimbang & memuat pendapatan", !!refundJournal && Math.abs(rDr - rCr) < 0.01 && (refundJournal.lines || []).some((l) => toNum(l.debit) === toNum(order.total) - toNum(order.tax)), `Dr ${rDr} Cr ${rCr}`);
   check("audit log REFUND tercatat", (await prisma.auditLog.count({ where: { action: "REFUND", entityId: order.id } })) === 1);
   const doubleRefund = await api(`/api/orders/${order.id}/refund`, kasir, "POST", { reason: "Smoke ulang", managerPin: "1111" });
   check("refund kedua ditolak", doubleRefund.status === 400, `status ${doubleRefund.status}`);
@@ -403,6 +410,28 @@ async function main() {
   const kdsHtml = await kdsRes.text();
   check("halaman KDS memuat Cetak tiket & Hubungkan printer", kdsRes.status === 200 && kdsHtml.includes("Cetak tiket") && kdsHtml.includes("Hubungkan printer"));
   check("workflow CI GitHub Actions ada", existsSync(".github/workflows/ci.yml"));
+
+  console.log("8g. Decimal(18,2), pemeriksaan UI & printer");
+  const moneyCols = await prisma.$queryRaw<{ column_name: string; data_type: string; numeric_precision: number; numeric_scale: number }[]>`
+    SELECT column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'Order' AND column_name IN ('subtotal', 'tax', 'total', 'cogs')`;
+  check(
+    "kolom uang Order bertipe numeric(18,2)",
+    moneyCols.length === 4 && moneyCols.every((c) => c.data_type === "numeric" && Number(c.numeric_precision) === 18 && Number(c.numeric_scale) === 2),
+    JSON.stringify(moneyCols)
+  );
+  check("migrasi Decimal(18,2) ada", existsSync("prisma/migrations/20261225060000_money_decimal/migration.sql"));
+  check("halaman audit memuat aksi Refund pesanan", auditHtml.includes("Refund pesanan") && auditHtml.includes("Tutup periode"), "aksi audit tidak tampil");
+  const kioskHtml = await (await fetch(`${BASE}/kiosk`)).text();
+  check("halaman kiosk memuat layar pesan mandiri", kioskHtml.includes("Kiosk pesan mandiri") && kioskHtml.includes("Sentuh menu, bayar di kasir."));
+  const qrPageHtml = await (await fetch(`${BASE}/order/${kemang.id}/${tableK01.id}`)).text();
+  check("halaman QR meja memuat layar pesan mandiri", qrPageHtml.includes("QR Order") && qrPageHtml.includes("Pilih menu favoritmu"));
+  check(
+    "pesan galat WebUSB berbahasa Indonesia",
+    printerErrorMessage(new Error("Failed to execute 'requestDevice' on 'USB': Must be handling a user gesture to show a permission request.")).includes("Klik tombol printer") &&
+      printerErrorMessage(new Error("No device selected.")) === "Pemilihan printer dibatalkan" &&
+      printerErrorMessage(new Error("Access denied")) === "Akses printer ditolak. Periksa izin USB di browser."
+  );
 
   console.log("9. Halaman utama merespons 200");
   for (const path of ["/dashboard", "/pos", "/kds", "/reservations", "/loyalty", "/insights", "/inventory", "/purchasing", "/production", "/b2b", "/finance", "/accounting", "/assets", "/settings"]) {

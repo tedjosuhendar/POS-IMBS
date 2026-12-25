@@ -4,6 +4,7 @@ import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
 import ProductionClient from "./ProductionClient";
+import { toNum } from "@/lib/money";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +21,7 @@ export default async function ProductionPage() {
     prisma.productionOrder.findMany({ where: { branchId: branch.id }, orderBy: { createdAt: "desc" }, take: 12 }),
   ]);
   const menuMap = new Map(menus.map((m) => [m.id, m.name]));
-  const stockMap = new Map(stockItems.map((s) => [s.id, { name: s.name, unit: s.unit, cost: s.cost, qty: s.balances[0]?.qty ?? 0 }]));
+  const stockMap = new Map(stockItems.map((s) => [s.id, { name: s.name, unit: s.unit, cost: toNum(s.cost), qty: s.balances[0]?.qty ?? 0 }]));
 
   return (
     <ProductionClient
@@ -33,14 +34,14 @@ export default async function ProductionPage() {
         productUnit: b.productType === "STOCK" ? stockMap.get(b.productId)?.unit || "" : "porsi",
         outputQty: b.outputQty,
         notes: b.notes,
-        lines: b.lines.map((l) => ({ id: l.id, name: l.stockItem.name, unit: l.stockItem.unit, qty: l.qty, cost: l.stockItem.cost, stockQty: stockMap.get(l.stockItemId)?.qty ?? 0 })),
+        lines: b.lines.map((l) => ({ id: l.id, name: l.stockItem.name, unit: l.stockItem.unit, qty: l.qty, cost: toNum(l.stockItem.cost), stockQty: stockMap.get(l.stockItemId)?.qty ?? 0 })),
       }))}
       productionOrders={orders.map((o) => ({
         id: o.id,
         prodNo: o.prodNo,
         qty: o.qty,
         status: o.status,
-        materialCost: o.materialCost,
+        materialCost: toNum(o.materialCost),
         notes: o.notes,
         createdAt: o.createdAt.toISOString(),
         completedAt: o.completedAt?.toISOString() || null,

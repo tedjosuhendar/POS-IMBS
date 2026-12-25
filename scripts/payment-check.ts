@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import http from "node:http";
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
+import { toNum } from "../src/lib/money";
 
 const prisma = new PrismaClient();
 const APP = "http://127.0.0.1:3100";
@@ -248,7 +249,7 @@ async function main() {
     const payA = chargeA.data.payment as { id: string; status: string; qrUrl: string; amount: number; merchantOrderId?: string };
     check("payment PENDING + qrUrl tersimpan", payA?.status === "PENDING" && String(payA?.qrUrl).includes("/qr-v2/"), JSON.stringify(payA));
     const rowA = await prisma.payment.findUniqueOrThrow({ where: { id: payA.id } });
-    check("merchantOrderId = orderNo", rowA.merchantOrderId === orderA.orderNo && rowA.amount === orderA.total);
+    check("merchantOrderId = orderNo", rowA.merchantOrderId === orderA.orderNo && toNum(rowA.amount) === toNum(orderA.total));
     const orderAAfterCharge = await prisma.order.findUniqueOrThrow({ where: { id: orderA.id } });
     check("pesanan tetap UNPAID sebelum lunas", orderAAfterCharge.paymentStatus === "UNPAID");
     check("belum ada jurnal sebelum lunas", (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: orderA.id } })) === 0);
@@ -300,10 +301,10 @@ async function main() {
     check("pesanan jadi PAID + payment SETTLED", orderAPaid.paymentStatus === "PAID" && payAPaid.status === "SETTLED" && !!orderAPaid.paidAt);
     const journalA = await prisma.journalEntry.findMany({ where: { refType: "ORDER", refId: orderA.id }, include: { lines: true } });
     const linesA = journalA[0]?.lines || [];
-    const drA = linesA.reduce((s, l) => s + l.debit, 0);
-    const crA = linesA.reduce((s, l) => s + l.credit, 0);
+    const drA = linesA.reduce((s, l) => s + toNum(l.debit), 0);
+    const crA = linesA.reduce((s, l) => s + toNum(l.credit), 0);
     check("jurnal penjualan gateway terbentuk & seimbang", journalA.length === 1 && Math.abs(drA - crA) < 0.01 && drA > 0, `entries=${journalA.length} Dr ${drA} Cr ${crA}`);
-    check("jurnal memuat HPP", orderAPaid.cogs > 0 && linesA.some((l) => l.debit === orderAPaid.cogs));
+    check("jurnal memuat HPP", toNum(orderAPaid.cogs) > 0 && linesA.some((l) => toNum(l.debit) === toNum(orderAPaid.cogs)));
     const replay = await api("/api/webhooks/midtrans", "", "POST", webhookPayload(orderA.orderNo, "200", grossA, "settlement"));
     check("replay webhook idempoten (tanpa jurnal ganda)", replay.status === 200 && replay.data.state === "PAID" && (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: orderA.id } })) === 1);
     const staleExpire = await api("/api/webhooks/midtrans", "", "POST", webhookPayload(orderA.orderNo, "202", grossA, "expire"));
