@@ -33,9 +33,19 @@ import {
   QrCode,
   UsersThree,
 } from "@phosphor-icons/react";
-import { formatIDR, formatDate, formatTime, PAYMENT_METHODS } from "@/lib/money";
-import { buildReceiptEscPos } from "@/lib/escpos";
-import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter } from "@/lib/escpos-web";
+import { CHANNELS, formatIDR, formatDate, formatTime, PAYMENT_METHODS } from "@/lib/money";
+import {
+  buildBillEscPos,
+  buildReceiptEscPos,
+  buildTicketForTarget,
+  PAPER_WIDTHS,
+  PRINT_TARGETS,
+  targetItemLabel,
+  type PaperWidth,
+  type PrintTarget,
+} from "@/lib/escpos";
+import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter, savedPaperWidth, rememberPaperWidth } from "@/lib/escpos-web";
+import { packageOptionNames } from "@/lib/item-options";
 import { Badge, badgeTone } from "@/components/ui";
 
 const GW_METHODS = ["QRIS", "VA", "GOPAY", "SHOPEEPAY"];
@@ -82,9 +92,14 @@ type OpenOrder = {
   customerName: string | null;
   channel: string;
   status: string;
+  notes: string | null;
+  subtotal: number;
+  discountTotal: number;
+  serviceCharge: number;
+  tax: number;
   total: number;
   createdAt: string;
-  items: { id: string; name: string; qty: number; unitPrice: number; notes: string | null }[];
+  items: { id: string; name: string; qty: number; unitPrice: number; lineTotal: number; notes: string | null; station: string; options: string[] }[];
 };
 type CartLine = { key: string; menuItemId: string; name: string; price: number; qty: number; optionIds: string[]; optionNames: string[] };
 type PaymentRow = { method: string; amount: number; reference?: string };
@@ -105,7 +120,7 @@ type ReceiptOrder = {
   paidTotal: number;
   change: number;
   promotionName?: string | null;
-  items: { name: string; qty: number; unitPrice: number; lineTotal: number; notes?: string | null }[];
+  items: { name: string; qty: number; unitPrice: number; lineTotal: number; notes?: string | null; station?: string | null; packageOptions?: string | { name?: string }[] | null }[];
   payments: { method: string; amount: number; reference?: string | null }[];
 };
 type QueuedOrder = { id: string; label: string; payload: Record<string, unknown> };
@@ -176,6 +191,57 @@ function printHtml(title: string, body: string) {
   setTimeout(() => w.print(), 150);
 }
 
+type PrintableOrder = {
+  branchName: string;
+  orderNo: string;
+  createdAt: string;
+  channel: string;
+  tableName?: string | null;
+  customerName?: string | null;
+  notes?: string | null;
+  subtotal: number;
+  discountTotal: number;
+  serviceCharge: number;
+  tax: number;
+  total: number;
+  items: { name: string; qty: number; lineTotal: number; notes?: string | null; station?: string | null; options?: string[] }[];
+};
+
+function buildOrderBytes(order: PrintableOrder, target: PrintTarget, width: PaperWidth): Uint8Array | null {
+  if (target === "BILL") {
+    return buildBillEscPos(
+      {
+        branchName: order.branchName,
+        orderNo: order.orderNo,
+        dateText: formatDate(order.createdAt, true),
+        tableText: order.tableName ? `Meja ${order.tableName}` : CHANNELS[order.channel] || order.channel,
+        customerName: order.customerName,
+        items: order.items.map((i) => ({ name: i.name, qty: i.qty, lineTotal: i.lineTotal, notes: i.notes, options: i.options })),
+        subtotal: order.subtotal,
+        discountTotal: order.discountTotal,
+        serviceCharge: order.serviceCharge,
+        tax: order.tax,
+        total: order.total,
+      },
+      width
+    );
+  }
+  return buildTicketForTarget(
+    {
+      branchName: order.branchName,
+      orderNo: order.orderNo,
+      channelText: CHANNELS[order.channel] || order.channel,
+      tableName: order.tableName,
+      customerName: order.customerName,
+      createdAtText: formatDate(order.createdAt, true),
+      items: order.items.map((i) => ({ name: i.name, qty: i.qty, notes: i.notes, options: i.options, station: i.station })),
+      notes: order.notes,
+    },
+    target,
+    width
+  );
+}
+
 export default function PosClient({
   branch,
   user,
@@ -219,7 +285,12 @@ export default function PosClient({
   const [online, setOnline] = useState(true);
   const [queue, setQueue] = useState<QueuedOrder[]>([]);
   const [syncing, setSyncing] = useState(false);
+  const [paperWidth, setPaperWidth] = useState<PaperWidth>(32);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setPaperWidth(savedPaperWidth());
+  }, []);
 
   const orderType = channel === "DINE_IN" ? "DINE_IN" : channel === "TAKEAWAY" ? "TAKEAWAY" : "DELIVERY";
   const table = tables.find((t) => t.id === tableId) || null;
@@ -536,6 +607,40 @@ export default function PosClient({
       .filter((c) => c.items.length > 0);
   }, [catalog, categoryId, search]);
 
+  async function printOpenOrder(order: OpenOrder, target: PrintTarget) {
+    try {
+      const bytes = buildOrderBytes(
+        {
+          branchName: branch.name,
+          orderNo: order.orderNo,
+          createdAt: order.createdAt,
+          channel: order.channel,
+          tableName: order.tableName,
+          customerName: order.customerName,
+          notes: order.notes,
+          subtotal: order.subtotal,
+          discountTotal: order.discountTotal,
+          serviceCharge: order.serviceCharge,
+          tax: order.tax,
+          total: order.total,
+          items: order.items.map((i) => ({ name: i.name, qty: i.qty, lineTotal: i.lineTotal, notes: i.notes, station: i.station, options: i.options })),
+        },
+        target,
+        paperWidth
+      );
+      if (!bytes) {
+        notify("err", `Tidak ada item ${targetItemLabel(target)} pada tagihan ini`);
+        return;
+      }
+      if (!hasUsbPrinter()) await pairUsbPrinter();
+      await sendEscPos(bytes);
+      const label = target === "BILL" ? "Bill" : PRINT_TARGETS.find((t) => t.value === target)?.label || "Tiket";
+      notify("ok", `${label} ${order.orderNo} terkirim ke printer`);
+    } catch (e) {
+      notify("err", printerErrorMessage(e));
+    }
+  }
+
   const openOrderForTable = (id: string) => openOrders.find((o) => o.tableId === id);
 
   return (
@@ -569,6 +674,20 @@ export default function PosClient({
           <button onClick={() => setModal({ type: "shifts" })} className="btn btn-ghost btn-sm">
             <ClockCounterClockwise size={15} weight="light" /> Riwayat shift
           </button>
+          <select
+            aria-label="Lebar kertas printer"
+            className="select !w-auto !py-1.5 !text-[11px]"
+            value={paperWidth}
+            onChange={(e) => {
+              const w: PaperWidth = e.target.value === "48" ? 48 : 32;
+              setPaperWidth(w);
+              rememberPaperWidth(w);
+            }}
+          >
+            {PAPER_WIDTHS.map((w) => (
+              <option key={w.value} value={w.value}>{w.label}</option>
+            ))}
+          </select>
           <button
             onClick={async () => {
               try {
@@ -758,6 +877,7 @@ export default function PosClient({
                     tables={tables}
                     onPay={() => setModal({ type: "pay", target: { kind: "order", order: o } })}
                     onSplit={() => setModal({ type: "split", order: o })}
+                    onPrint={(target) => void printOpenOrder(o, target)}
                     onMove={async (newTableId) => {
                       const res = await fetch(`/api/orders/${o.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tableId: newTableId }) });
                       const data = await res.json();
@@ -971,7 +1091,7 @@ export default function PosClient({
           }}
         />
       )}
-      {modal.type === "receipt" && <ReceiptModal order={modal.order} branchName={modal.branchName} onClose={() => setModal({ type: "none" })} />}
+      {modal.type === "receipt" && <ReceiptModal order={modal.order} branchName={modal.branchName} paperWidth={paperWidth} onClose={() => setModal({ type: "none" })} />}
       {modal.type === "shift-open" && (
         <ShiftOpenModal
           onClose={() => setModal({ type: "none" })}
@@ -1062,12 +1182,14 @@ function OpenOrderCard({
   tables,
   onPay,
   onSplit,
+  onPrint,
   onMove,
 }: {
   order: OpenOrder;
   tables: TableData[];
   onPay: () => void;
   onSplit: () => void;
+  onPrint: (target: PrintTarget) => void;
   onMove: (tableId: string) => void;
 }) {
   const [target, setTarget] = useState("");
@@ -1096,6 +1218,13 @@ function OpenOrderCard({
           </li>
         ))}
       </ul>
+      <div className="mt-3 grid grid-cols-2 gap-1.5 border-t border-violet/8 pt-3">
+        {PRINT_TARGETS.map((t) => (
+          <button key={t.value} onClick={() => onPrint(t.value)} className="btn btn-ghost btn-sm justify-center">
+            <Printer size={12} weight="light" /> {t.label}
+          </button>
+        ))}
+      </div>
       <div className="mt-3 flex items-center justify-between border-t border-violet/8 pt-3">
         <span className="num text-sm font-semibold text-violet">{formatIDR(order.total)}</span>
         <div className="flex gap-1.5">
@@ -1597,31 +1726,67 @@ function GatewayModal({ payment, onClose, onPaid }: { payment: GatewayPayment; o
   );
 }
 
-function ReceiptModal({ order, branchName, onClose }: { order: ReceiptOrder; branchName: string; onClose: () => void }) {
+function ReceiptModal({ order, branchName, paperWidth, onClose }: { order: ReceiptOrder; branchName: string; paperWidth: PaperWidth; onClose: () => void }) {
   const [thermalMsg, setThermalMsg] = useState<string | null>(null);
   const [thermalBusy, setThermalBusy] = useState(false);
 
-  async function printThermal() {
+  async function printDoc(target: "RECEIPT" | PrintTarget) {
     setThermalBusy(true);
     setThermalMsg(null);
     try {
+      const tableName = order.table?.name || order.tableName || null;
+      const items = order.items.map((i) => ({
+        name: i.name,
+        qty: i.qty,
+        lineTotal: i.lineTotal,
+        notes: i.notes,
+        station: i.station,
+        options: packageOptionNames(i.packageOptions),
+      }));
+      const bytes = target === "RECEIPT"
+        ? buildReceiptEscPos(
+            {
+              branchName,
+              orderNo: order.orderNo,
+              dateText: formatDate(order.createdAt, true),
+              channelText: tableName || CHANNELS[order.channel] || order.channel,
+              items: order.items.map((i) => ({ name: i.name, qty: i.qty, lineTotal: i.lineTotal })),
+              subtotal: order.subtotal,
+              discountTotal: order.discountTotal,
+              serviceCharge: order.serviceCharge,
+              tax: order.tax,
+              total: order.total,
+              payments: order.payments.map((p) => ({ label: PAYMENT_METHODS.find((m) => m.code === p.method)?.label || p.method, amount: p.amount })),
+              change: order.change,
+            },
+            paperWidth
+          )
+        : buildOrderBytes(
+            {
+              branchName,
+              orderNo: order.orderNo,
+              createdAt: order.createdAt,
+              channel: order.channel,
+              tableName,
+              customerName: order.customerName,
+              subtotal: order.subtotal,
+              discountTotal: order.discountTotal,
+              serviceCharge: order.serviceCharge,
+              tax: order.tax,
+              total: order.total,
+              items,
+            },
+            target,
+            paperWidth
+          );
+      if (!bytes) {
+        setThermalMsg(`Tidak ada item ${target === "RECEIPT" ? "pesanan" : targetItemLabel(target)} pada pesanan ini.`);
+        return;
+      }
       if (!hasUsbPrinter()) await pairUsbPrinter();
-      const bytes = buildReceiptEscPos({
-        branchName,
-        orderNo: order.orderNo,
-        dateText: formatDate(order.createdAt, true),
-        channelText: order.table?.name || order.tableName || order.channel,
-        items: order.items.map((i) => ({ name: i.name, qty: i.qty, lineTotal: i.lineTotal })),
-        subtotal: order.subtotal,
-        discountTotal: order.discountTotal,
-        serviceCharge: order.serviceCharge,
-        tax: order.tax,
-        total: order.total,
-        payments: order.payments.map((p) => ({ label: PAYMENT_METHODS.find((m) => m.code === p.method)?.label || p.method, amount: p.amount })),
-        change: order.change,
-      });
       await sendEscPos(bytes);
-      setThermalMsg("Struk terkirim ke printer");
+      const label = target === "RECEIPT" ? "Struk" : PRINT_TARGETS.find((t) => t.value === target)?.label || "Tiket";
+      setThermalMsg(`${label} terkirim ke printer`);
     } catch (e) {
       setThermalMsg(printerErrorMessage(e));
     } finally {
@@ -1715,7 +1880,7 @@ function ReceiptModal({ order, branchName, onClose }: { order: ReceiptOrder; bra
         </div>
       </div>
       <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <button onClick={printThermal} disabled={thermalBusy} className="btn btn-soft">
+        <button onClick={() => void printDoc("RECEIPT")} disabled={thermalBusy} className="btn btn-soft">
           <Printer size={15} weight="light" /> {thermalBusy ? "Mengirim…" : "Cetak printer"}
         </button>
         <button onClick={print} className="btn btn-soft">
@@ -1724,6 +1889,16 @@ function ReceiptModal({ order, branchName, onClose }: { order: ReceiptOrder; bra
         <button onClick={onClose} className="btn btn-sun">
           Pesanan baru
         </button>
+      </div>
+      <div className="mt-4">
+        <p className="mb-2 text-center text-[11px] font-medium text-ink/45">Cetak cek pesanan / bill</p>
+        <div className="grid grid-cols-2 gap-2">
+          {PRINT_TARGETS.map((t) => (
+            <button key={t.value} onClick={() => void printDoc(t.value)} disabled={thermalBusy} className="btn btn-ghost btn-sm justify-center">
+              <Printer size={13} weight="light" /> {t.label}
+            </button>
+          ))}
+        </div>
       </div>
       {thermalMsg && <p className="mt-2 text-center text-[11px] text-ink/55">{thermalMsg}</p>}
     </Overlay>

@@ -85,8 +85,8 @@ export async function cancelProviderAttempts(merchantOrderIds: string[]) {
  * Membuat (atau memakai ulang) pembayaran QRIS / VA di Midtrans untuk sebuah pesanan.
  * Baris pembayaran PENDING disimpan lebih dulu, baru gateway dipanggil.
  */
-export async function startGatewayCharge(input: { orderId: string; method: GatewayMethod; bank?: string }) {
-  const cfg = getGatewayConfig();
+export async function startGatewayCharge(input: { orderId: string; method: GatewayMethod; bank?: string; origin?: string | null }) {
+  const cfg = getGatewayConfig(input.origin);
   if (!cfg.enabled) throw new Error("Gateway pembayaran belum aktif; gunakan mode simulasi");
   const method = input.method;
   const isEwallet = EWALLET_METHODS.some((m) => m.code === method);

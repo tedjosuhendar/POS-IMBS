@@ -2,6 +2,16 @@ import { prisma } from "@/lib/prisma";
 import { errorResponse, guard, num, ok, str } from "@/lib/api";
 import { roundRp } from "@/lib/money";
 import { logAudit } from "@/lib/audit";
+import { STATIONS } from "@/lib/escpos";
+
+const STATION_VALUES = new Set<string>(STATIONS.map((s) => s.value));
+
+function stationValue(v: unknown) {
+  const station = str(v).toUpperCase();
+  if (!station) return "";
+  if (!STATION_VALUES.has(station)) throw new Error("Stasiun cetak harus KITCHEN, BAR, atau BOTH");
+  return station;
+}
 
 export async function POST(req: Request) {
   const { user, error } = await guard("settings");
@@ -21,13 +31,14 @@ export async function POST(req: Request) {
         description: str(body.description) || null,
         price,
         categoryId,
+        station: stationValue(body.station) || "KITCHEN",
         isPackage: !!body.isPackage,
         dailyStockLimit: body.dailyStockLimit ? Math.floor(num(body.dailyStockLimit)) : null,
         icon: str(body.icon) || "bowl",
         color: str(body.color) || "#C4C0DB",
       },
     });
-    await logAudit(prisma, { userId: user.id, userName: user.name, action: "MENU_CREATE", entity: "MenuItem", entityId: menu.id, detail: { name, sku, price } });
+    await logAudit(prisma, { userId: user.id, userName: user.name, action: "MENU_CREATE", entity: "MenuItem", entityId: menu.id, detail: { name, sku, price, station: menu.station } });
     return ok({ menu });
   } catch (e) {
     return errorResponse(e);
@@ -40,7 +51,12 @@ export async function PATCH(req: Request) {
   try {
     const body = await req.json();
     const id = str(body.id);
-    const data: { price?: number; dailyStockLimit?: number | null; isActive?: boolean; name?: string } = {};
+    const data: { price?: number; dailyStockLimit?: number | null; isActive?: boolean; name?: string; station?: string } = {};
+    if (body.station !== undefined) {
+      const station = stationValue(body.station);
+      if (!station) throw new Error("Stasiun cetak wajib dipilih");
+      data.station = station;
+    }
     if (body.price !== undefined) {
       const price = roundRp(num(body.price));
       if (price <= 0) throw new Error("Harga harus lebih dari 0");
@@ -72,7 +88,7 @@ export async function PATCH(req: Request) {
       action: "MENU_UPDATE",
       entity: "MenuItem",
       entityId: menu.id,
-      detail: { name: menu.name, priceBefore: before?.price, priceAfter: menu.price, isActive: menu.isActive, ...(body.branchPrice !== undefined ? { branchId: str(body.branchId), branchPrice: body.branchPrice } : {}) },
+      detail: { name: menu.name, priceBefore: before?.price, priceAfter: menu.price, isActive: menu.isActive, station: menu.station, ...(body.branchPrice !== undefined ? { branchId: str(body.branchId), branchPrice: body.branchPrice } : {}) },
     });
     return ok({ menu });
   } catch (e) {

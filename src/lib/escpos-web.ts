@@ -1,9 +1,32 @@
 "use client";
 
+import type { PaperWidth } from "./escpos";
+
 /**
  * Pengiriman byte ESC/POS ke printer termal lewat WebUSB (Chrome/Edge, USB/OTG).
  * Tidak ada dependensi baru; bila browser tidak mendukung WebUSB, pemanggil kembali ke dialog cetak.
  */
+
+const PAPER_WIDTH_KEY = "imbs_printer_paper_width";
+
+/** Lebar kertas tersimpan di perangkat (default 32 kolom / 58 mm). */
+export function savedPaperWidth(): PaperWidth {
+  if (typeof window === "undefined") return 32;
+  try {
+    return window.localStorage.getItem(PAPER_WIDTH_KEY) === "48" ? 48 : 32;
+  } catch {
+    return 32;
+  }
+}
+
+export function rememberPaperWidth(width: PaperWidth) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(PAPER_WIDTH_KEY, String(width));
+  } catch {
+    /* abaikan bila penyimpanan lokal tidak tersedia */
+  }
+}
 
 type UsbLike = {
   requestDevice: (opts: { filters: { classCode?: number; vendorId?: number }[] }) => Promise<UsbDeviceLike>;
@@ -95,6 +118,5 @@ export function printerErrorMessage(e: unknown) {
   if (/access|denied|security|permission|not allowed/i.test(msg)) return "Akses printer ditolak. Periksa izin USB di browser.";
   if (/busy|in use|claim/i.test(msg)) return "Printer sedang dipakai aplikasi lain. Tutup aplikasi itu lalu coba lagi.";
   if (/stall|babble|Transfer USB gagal/i.test(msg)) return "Printer menolak data cetak. Matikan lalu nyalakan ulang printer, kemudian coba lagi.";
-  if (/HTTPS atau localhost/i.test(msg)) return msg;
   return msg;
 }

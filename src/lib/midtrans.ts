@@ -42,7 +42,8 @@ export type GatewayConfig = {
   callbackUrl: string;
 };
 
-export function getGatewayConfig(): GatewayConfig {
+/** originOpsional = origin aplikasi dari request; dipakai untuk callback_url bila env tidak diisi. */
+export function getGatewayConfig(origin?: string | null): GatewayConfig {
   const serverKey = (process.env.MIDTRANS_SERVER_KEY || "").trim();
   const production = process.env.MIDTRANS_IS_PRODUCTION === "true";
   const wanted = (process.env.PAYMENT_GATEWAY || "").trim().toLowerCase() === "midtrans";
@@ -61,7 +62,7 @@ export function getGatewayConfig(): GatewayConfig {
     baseUrl: (process.env.MIDTRANS_API_BASE || (production ? "https://api.midtrans.com" : "https://api.sandbox.midtrans.com")).replace(/\/+$/, ""),
     qrAcquirer: (process.env.MIDTRANS_QR_ACQUIRER || "gopay").trim(),
     banks: banks.length ? banks : ["bca", "bni", "bri", "permata"],
-    callbackUrl: (process.env.MIDTRANS_CALLBACK_URL || "https://imbs.id/pos").trim(),
+    callbackUrl: (process.env.MIDTRANS_CALLBACK_URL || "").trim() || (origin ? `${origin.replace(/\/+$/, "")}/pos` : ""),
   };
 }
 

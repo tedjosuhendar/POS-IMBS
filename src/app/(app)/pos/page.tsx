@@ -7,6 +7,7 @@ import { publicGatewayInfo } from "@/lib/midtrans";
 import { todayRangeWib } from "@/lib/time";
 import PosClient from "./PosClient";
 import { toNum } from "@/lib/money";
+import { packageOptionNames } from "@/lib/item-options";
 
 export const dynamic = "force-dynamic";
 
@@ -124,9 +125,23 @@ export default async function PosPage() {
         customerName: o.customerName,
         channel: o.channel,
         status: o.status,
+        notes: o.notes,
+        subtotal: toNum(o.subtotal),
+        discountTotal: toNum(o.discountTotal),
+        serviceCharge: toNum(o.serviceCharge),
+        tax: toNum(o.tax),
         total: toNum(o.total),
         createdAt: o.createdAt.toISOString(),
-        items: o.items.map((i) => ({ id: i.id, name: i.name, qty: i.qty, unitPrice: toNum(i.unitPrice), notes: i.notes })),
+        items: o.items.map((i) => ({
+          id: i.id,
+          name: i.name,
+          qty: i.qty,
+          unitPrice: toNum(i.unitPrice),
+          lineTotal: toNum(i.lineTotal),
+          notes: i.notes,
+          station: i.station,
+          options: packageOptionNames(i.packageOptions),
+        })),
       }))}
     />
   );

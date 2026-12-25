@@ -1,6 +1,7 @@
 import { PrismaClient } from "@prisma/client";
 import { randomBytes, scryptSync } from "crypto";
 import { createOrderCore } from "../src/lib/orders";
+import type { Station } from "../src/lib/escpos";
 import { postJournal } from "../src/lib/accounting";
 import { moveStock, runProduction } from "../src/lib/inventory";
 import { periodKey, roundRp, toNum } from "../src/lib/money";
@@ -145,28 +146,28 @@ async function main() {
   const catSnack = await prisma.category.create({ data: { name: "Snack", sortOrder: 4 } });
   const catPaket = await prisma.category.create({ data: { name: "Paket", sortOrder: 5 } });
 
-  type MenuSeed = { sku: string; name: string; price: number; categoryId: string; icon: string; color: string; desc: string; isPackage?: boolean; dailyStockLimit?: number };
+  type MenuSeed = { sku: string; name: string; price: number; categoryId: string; icon: string; color: string; desc: string; station: Station; isPackage?: boolean; dailyStockLimit?: number };
   const menuSeeds: MenuSeed[] = [
-    { sku: "KP-01", name: "Kopi Susu Gula Aren", price: 28000, categoryId: catKopi.id, icon: "coffee", color: "#342C76", desc: "Espresso, susu segar, gula aren" },
-    { sku: "KP-02", name: "Americano", price: 24000, categoryId: catKopi.id, icon: "coffee", color: "#7F764D", desc: "Double shot espresso, es batu" },
-    { sku: "KP-03", name: "Cappuccino", price: 32000, categoryId: catKopi.id, icon: "coffee", color: "#C4C0DB", desc: "Espresso, susu steamed, busa" },
-    { sku: "NP-01", name: "Matcha Latte", price: 34000, categoryId: catNon.id, icon: "leaf", color: "#7F764D", desc: "Matcha Jepang, susu segar" },
-    { sku: "NP-02", name: "Cokelat Dingin", price: 30000, categoryId: catNon.id, icon: "cup", color: "#7F764D", desc: "Cokelat pekat, susu segar" },
-    { sku: "NP-03", name: "Es Teh Leci", price: 22000, categoryId: catNon.id, icon: "cup", color: "#C4C0DB", desc: "Teh hitam, sirup leci" },
-    { sku: "MK-01", name: "Nasi Goreng Kampung", price: 45000, categoryId: catMakan.id, icon: "bowl", color: "#342C76", desc: "Nasi goreng, ayam suwir, cabai" },
-    { sku: "MK-02", name: "Mie Goreng Jawa", price: 42000, categoryId: catMakan.id, icon: "bowl", color: "#7F764D", desc: "Mie kuning, ayam, bumbu jawa" },
-    { sku: "MK-03", name: "Ayam Geprek Sambal Matah", price: 38000, categoryId: catMakan.id, icon: "flame", color: "#E5D915", desc: "Ayam crispy, sambal geprek, nasi" },
-    { sku: "MK-04", name: "Rice Bowl Ayam Teriyaki", price: 40000, categoryId: catMakan.id, icon: "bowl", color: "#C4C0DB", desc: "Ayam teriyaki, nasi, saus" },
-    { sku: "SN-01", name: "Kentang Goreng", price: 25000, categoryId: catSnack.id, icon: "cookie", color: "#E5D915", desc: "Kentang goreng, saus" },
-    { sku: "SN-02", name: "Croissant Butter", price: 28000, categoryId: catSnack.id, icon: "cookie", color: "#7F764D", desc: "Croissant mentega, dipanggang", dailyStockLimit: 15 },
-    { sku: "SN-03", name: "Pisang Goreng Keju", price: 27000, categoryId: catSnack.id, icon: "cookie", color: "#E5D915", desc: "Pisang, keju, susu kental manis", dailyStockLimit: 12 },
-    { sku: "PK-01", name: "Paket Kopi + Croissant", price: 48000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih satu kopi + croissant butter", isPackage: true },
-    { sku: "PK-02", name: "Paket Hemat Makan + Minum", price: 55000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih makanan + es teh leci", isPackage: true },
+    { sku: "KP-01", name: "Kopi Susu Gula Aren", price: 28000, categoryId: catKopi.id, icon: "coffee", color: "#342C76", desc: "Espresso, susu segar, gula aren", station: "BAR" },
+    { sku: "KP-02", name: "Americano", price: 24000, categoryId: catKopi.id, icon: "coffee", color: "#7F764D", desc: "Double shot espresso, es batu", station: "BAR" },
+    { sku: "KP-03", name: "Cappuccino", price: 32000, categoryId: catKopi.id, icon: "coffee", color: "#C4C0DB", desc: "Espresso, susu steamed, busa", station: "BAR" },
+    { sku: "NP-01", name: "Matcha Latte", price: 34000, categoryId: catNon.id, icon: "leaf", color: "#7F764D", desc: "Matcha Jepang, susu segar", station: "BAR" },
+    { sku: "NP-02", name: "Cokelat Dingin", price: 30000, categoryId: catNon.id, icon: "cup", color: "#7F764D", desc: "Cokelat pekat, susu segar", station: "BAR" },
+    { sku: "NP-03", name: "Es Teh Leci", price: 22000, categoryId: catNon.id, icon: "cup", color: "#C4C0DB", desc: "Teh hitam, sirup leci", station: "BAR" },
+    { sku: "MK-01", name: "Nasi Goreng Kampung", price: 45000, categoryId: catMakan.id, icon: "bowl", color: "#342C76", desc: "Nasi goreng, ayam suwir, cabai", station: "KITCHEN" },
+    { sku: "MK-02", name: "Mie Goreng Jawa", price: 42000, categoryId: catMakan.id, icon: "bowl", color: "#7F764D", desc: "Mie kuning, ayam, bumbu jawa", station: "KITCHEN" },
+    { sku: "MK-03", name: "Ayam Geprek Sambal Matah", price: 38000, categoryId: catMakan.id, icon: "flame", color: "#E5D915", desc: "Ayam crispy, sambal geprek, nasi", station: "KITCHEN" },
+    { sku: "MK-04", name: "Rice Bowl Ayam Teriyaki", price: 40000, categoryId: catMakan.id, icon: "bowl", color: "#C4C0DB", desc: "Ayam teriyaki, nasi, saus", station: "KITCHEN" },
+    { sku: "SN-01", name: "Kentang Goreng", price: 25000, categoryId: catSnack.id, icon: "cookie", color: "#E5D915", desc: "Kentang goreng, saus", station: "KITCHEN" },
+    { sku: "SN-02", name: "Croissant Butter", price: 28000, categoryId: catSnack.id, icon: "cookie", color: "#7F764D", desc: "Croissant mentega, dipanggang", station: "KITCHEN", dailyStockLimit: 15 },
+    { sku: "SN-03", name: "Pisang Goreng Keju", price: 27000, categoryId: catSnack.id, icon: "cookie", color: "#E5D915", desc: "Pisang, keju, susu kental manis", station: "KITCHEN", dailyStockLimit: 12 },
+    { sku: "PK-01", name: "Paket Kopi + Croissant", price: 48000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih satu kopi + croissant butter", station: "BOTH", isPackage: true },
+    { sku: "PK-02", name: "Paket Hemat Makan + Minum", price: 55000, categoryId: catPaket.id, icon: "package", color: "#342C76", desc: "Pilih makanan + es teh leci", station: "BOTH", isPackage: true },
   ];
   const menus: Record<string, { id: string; price: unknown; name: string }> = {};
   for (const m of menuSeeds) {
     const created = await prisma.menuItem.create({
-      data: { sku: m.sku, name: m.name, description: m.desc, price: m.price, categoryId: m.categoryId, icon: m.icon, color: m.color, isPackage: !!m.isPackage, dailyStockLimit: m.dailyStockLimit ?? null },
+      data: { sku: m.sku, name: m.name, description: m.desc, price: m.price, categoryId: m.categoryId, station: m.station, icon: m.icon, color: m.color, isPackage: !!m.isPackage, dailyStockLimit: m.dailyStockLimit ?? null },
     });
     menus[m.sku] = created;
   }

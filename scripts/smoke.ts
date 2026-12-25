@@ -2,7 +2,7 @@
 import { PrismaClient } from "@prisma/client";
 import { calcOrderAmounts, toNum } from "../src/lib/money";
 import { printerErrorMessage } from "../src/lib/escpos-web";
-import { buildKitchenTicketEscPos, buildReceiptEscPos } from "../src/lib/escpos";
+import { buildBillEscPos, buildKitchenTicketEscPos, buildReceiptEscPos, buildTicketForTarget } from "../src/lib/escpos";
 import { createHmac } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dateKey as wibDateKey } from "../src/lib/time";
@@ -198,6 +198,8 @@ async function main() {
   const bill = billRes.data.order;
   check("bill UNPAID", bill?.paymentStatus === "UNPAID");
   const itemKopi = bill.items.find((i: { name: string }) => i.name.includes("Kopi"));
+  const itemSnack = bill.items.find((i: { name: string }) => i.name.includes("Kentang"));
+  check("stasiun cetak item tersimpan (minuman BAR, makanan KITCHEN)", itemKopi?.station === "BAR" && itemSnack?.station === "KITCHEN", `${itemKopi?.station}/${itemSnack?.station}`);
   const splitRes = await api(`/api/orders/${bill.id}/split`, kasir, "POST", { itemIds: [itemKopi.id] });
   check("split bill 200", splitRes.status === 200, JSON.stringify(splitRes.data).slice(0, 200));
   check("tagihan baru berisi 1 item", splitRes.data.created?.items?.length === 1);
@@ -406,10 +408,17 @@ async function main() {
   check("halaman Akuntansi memuat Neraca & arus kas dan Tutup buku", accountingRes.status === 200 && accountingHtml.includes("Neraca") && accountingHtml.includes("Tutup buku"));
   const posRes = await fetch(`${BASE}/pos`, { headers: { cookie: kasir }, redirect: "manual" });
   const posHtml = await posRes.text();
-  check("halaman POS memuat tombol Hubungkan printer & Refund", posRes.status === 200 && posHtml.includes("Hubungkan printer") && posHtml.includes("Refund"));
+  check(
+    "halaman POS memuat tombol Hubungkan printer, Refund & pilihan lebar 48 kolom",
+    posRes.status === 200 && posHtml.includes("Hubungkan printer") && posHtml.includes("Refund") && posHtml.includes("80 mm (48 kolom)") && posHtml.includes("58 mm (32 kolom)")
+  );
   const kdsRes = await fetch(`${BASE}/kds`, { headers: { cookie: admin }, redirect: "manual" });
   const kdsHtml = await kdsRes.text();
-  check("halaman KDS memuat Cetak tiket & Hubungkan printer", kdsRes.status === 200 && kdsHtml.includes("Cetak tiket") && kdsHtml.includes("Hubungkan printer"));
+  check(
+    "halaman KDS memuat Cetak tiket, Hubungkan printer & pilihan lebar 48 kolom",
+    kdsRes.status === 200 && kdsHtml.includes("Cetak tiket") && kdsHtml.includes("Hubungkan printer") &&
+      kdsHtml.includes("80 mm (48 kolom)") && kdsHtml.includes("Semua item (checker)") && kdsHtml.includes("Makanan (dapur)") && kdsHtml.includes("Minuman (bar)")
+  );
   check("workflow CI GitHub Actions ada", existsSync(".github/workflows/ci.yml"));
 
   console.log("8g. Decimal(18,2), pemeriksaan UI & printer");
@@ -432,9 +441,11 @@ async function main() {
     printerErrorMessage(new Error("Failed to execute 'requestDevice' on 'USB': Must be handling a user gesture to show a permission request.")).includes("Klik tombol printer") &&
       printerErrorMessage(new Error("No device selected.")) === "Pemilihan printer dibatalkan" &&
       printerErrorMessage(new Error("Access denied")) === "Akses printer ditolak. Periksa izin USB di browser." &&
-      printerErrorMessage(new Error("Transfer USB gagal (stall)")).includes("Matikan lalu nyalakan ulang printer")
+      printerErrorMessage(new Error("Transfer USB gagal (stall)")).includes("Matikan lalu nyalakan ulang printer") &&
+      printerErrorMessage(new Error("WebUSB hanya berjalan di HTTPS atau localhost. Buka aplikasi lewat HTTPS.")) ===
+        "WebUSB hanya berjalan di HTTPS atau localhost. Buka aplikasi lewat HTTPS."
   );
-  const receiptBytes = buildReceiptEscPos({
+  const receiptInput = {
     branchName: "IMBS Kemang",
     orderNo: "INV-SMOKE-1",
     dateText: "25 Des 2026 10.00",
@@ -447,8 +458,10 @@ async function main() {
     total: 55500,
     payments: [{ label: "Tunai", amount: 60000 }],
     change: 4500,
-  });
+  };
+  const receiptBytes = buildReceiptEscPos(receiptInput);
   const receiptText = Buffer.from(receiptBytes).toString("latin1");
+  const receipt48Text = Buffer.from(buildReceiptEscPos(receiptInput, 48)).toString("latin1");
   check(
     "byte ESC/POS struk lengkap (init, tengah, tebal, potong)",
     receiptBytes[0] === 0x1b && receiptBytes[1] === 0x40 &&
@@ -457,6 +470,12 @@ async function main() {
       receiptBytes.slice(-4).join(",") === "29,86,66,0" &&
       receiptBytes.includes(0x1d) && receiptBytes.includes(0x21),
     `${receiptBytes.length} bytes`
+  );
+  check(
+    "struk 80 mm memakai 48 kolom",
+    receipt48Text.split("\n").includes("-".repeat(48)) && !receipt48Text.split("\n").includes("-".repeat(32)) &&
+      receipt48Text.includes("TOTAL") && receipt48Text.includes("55.500"),
+    `${receipt48Text.length} chars`
   );
   const ticketBytes = buildKitchenTicketEscPos({
     branchName: "IMBS Kemang",
@@ -475,6 +494,61 @@ async function main() {
       ticketText.includes("Isi: Less Sugar") && ticketText.includes("Catatan: Tanpa es") && ticketText.includes("CATATAN: Prioritas") &&
       ticketBytes.slice(-4).join(",") === "29,86,66,0",
     `${ticketBytes.length} bytes`
+  );
+  const mixedTicket = {
+    branchName: "IMBS Kemang",
+    orderNo: "INV-SMOKE-3",
+    channelText: "Dine-in",
+    tableName: "K02",
+    createdAtText: "25 Des 2026 10.10",
+    items: [
+      { name: "Kopi Susu", qty: 1, station: "BAR" },
+      { name: "Nasi Goreng", qty: 1, station: "KITCHEN" },
+      { name: "Paket Kopi + Croissant", qty: 1, station: "BOTH" },
+    ],
+  };
+  const food48 = buildTicketForTarget(mixedTicket, "FOOD", 48);
+  const drink48 = buildTicketForTarget(mixedTicket, "DRINK", 48);
+  const checkerBytes = buildTicketForTarget(mixedTicket, "CHECKER", 32);
+  const foodText = food48 ? Buffer.from(food48).toString("latin1") : "";
+  const drinkText = drink48 ? Buffer.from(drink48).toString("latin1") : "";
+  const checkerText = checkerBytes ? Buffer.from(checkerBytes).toString("latin1") : "";
+  check(
+    "tiket dapur & bar 80 mm terpisah per stasiun (48 kolom)",
+    !!food48 && !!drink48 &&
+      foodText.split("\n").includes("-".repeat(48)) && drinkText.split("\n").includes("-".repeat(48)) &&
+      foodText.includes("TIKET DAPUR") && foodText.includes("Nasi Goreng") && foodText.includes("Paket Kopi") && !foodText.includes("Kopi Susu") &&
+      drinkText.includes("TIKET BAR") && drinkText.includes("Kopi Susu") && drinkText.includes("Paket Kopi") && !drinkText.includes("Nasi Goreng"),
+    `${food48?.length || 0}/${drink48?.length || 0} bytes`
+  );
+  check(
+    "tiket checker memuat semua item dengan kotak centang",
+    !!checkerBytes && checkerText.includes("CEK PESANAN") && checkerText.includes("[ ] 1x Kopi Susu") &&
+      checkerText.includes("[ ] 1x Nasi Goreng") && checkerText.includes("[ ] 1x Paket Kopi + Croissant"),
+    `${checkerBytes?.length || 0} bytes`
+  );
+  const bill48 = buildBillEscPos(
+    {
+      branchName: "IMBS Kemang",
+      orderNo: "INV-SMOKE-4",
+      dateText: "25 Des 2026 10.15",
+      tableText: "Meja K02",
+      customerName: "Sari",
+      items: [{ name: "Kopi Susu", qty: 1, lineTotal: 28000, options: ["Less Sugar"] }],
+      subtotal: 28000,
+      discountTotal: 0,
+      serviceCharge: 1400,
+      tax: 3234,
+      total: 32634,
+    },
+    48
+  );
+  const bill48Text = Buffer.from(bill48).toString("latin1");
+  check(
+    "bill pelanggan 80 mm memakai 48 kolom",
+    bill48Text.split("\n").includes("-".repeat(48)) && bill48Text.includes("BILL") && bill48Text.includes("TOTAL") &&
+      bill48Text.includes("32.634") && bill48Text.includes("Isi: Less Sugar") && bill48.slice(-4).join(",") === "29,86,66,0",
+    `${bill48.length} bytes`
   );
 
   console.log("9. Halaman utama merespons 200");

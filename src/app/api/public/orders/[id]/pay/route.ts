@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { errorResponse, fail, ok, str } from "@/lib/api";
+import { errorResponse, fail, ok, requestOrigin, str } from "@/lib/api";
 import { verifyPublicOrderToken } from "@/lib/auth";
 import { finalizeOrderPaid } from "@/lib/payments";
 import { getGatewayConfig, getGatewayInfoMethods } from "@/lib/midtrans";
@@ -26,7 +26,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const cfg = getGatewayConfig();
     if (cfg.enabled) {
       if (!getGatewayInfoMethods(cfg).includes(method)) throw new Error("Metode pembayaran tidak didukung");
-      const result = await startGatewayCharge({ orderId: order.id, method: method as "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY", bank: bank || undefined });
+      const result = await startGatewayCharge({ orderId: order.id, method: method as "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY", bank: bank || undefined, origin: requestOrigin(req) });
       return ok({ paid: false, payment: paymentView(result.payment, result.order.orderNo), gateway: { enabled: true, mode: cfg.mode, banks: cfg.banks } });
     }
 

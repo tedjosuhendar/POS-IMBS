@@ -3,6 +3,7 @@ import { getSession } from "@/lib/auth";
 import { getActiveBranch } from "@/lib/branch";
 import { prisma } from "@/lib/prisma";
 import { can } from "@/lib/access";
+import { packageOptionNames } from "@/lib/item-options";
 import KdsClient from "./KdsClient";
 
 export const dynamic = "force-dynamic";
@@ -37,7 +38,8 @@ export default async function KdsPage() {
           name: i.name,
           qty: i.qty,
           notes: i.notes,
-          packageOptions: i.packageOptions ? (JSON.parse(i.packageOptions) as { name: string }[]).map((p) => p.name) : [],
+          station: i.station,
+          packageOptions: packageOptionNames(i.packageOptions),
         })),
       }))}
     />

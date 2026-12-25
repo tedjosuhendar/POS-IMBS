@@ -52,3 +52,23 @@ export function num(v: unknown, fallback = 0) {
 export function str(v: unknown) {
   return typeof v === "string" ? v.trim() : "";
 }
+
+/** Origin publik aplikasi dari request (menghormati header proxy), tanpa path. */
+export function requestOrigin(req: Request): string {
+  let fallback = "";
+  try {
+    fallback = new URL(req.url).origin;
+  } catch {
+    fallback = "";
+  }
+  const host = (req.headers.get("x-forwarded-host") || req.headers.get("host") || "").split(",")[0].trim();
+  const protoHeader = (req.headers.get("x-forwarded-proto") || "").split(",")[0].trim().toLowerCase();
+  const proto = protoHeader === "http" || protoHeader === "https" ? protoHeader : fallback.startsWith("https://") ? "https" : "http";
+  if (!host) return fallback;
+  try {
+    const origin = new URL(`${proto}://${host}`).origin;
+    return origin === "null" ? fallback : origin;
+  } catch {
+    return fallback;
+  }
+}

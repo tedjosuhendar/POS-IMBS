@@ -9,6 +9,7 @@ import http from "node:http";
 import { createHash } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { toNum } from "../src/lib/money";
+import { getGatewayConfig } from "../src/lib/midtrans";
 
 const prisma = new PrismaClient();
 const APP = "http://127.0.0.1:3100";
@@ -175,7 +176,8 @@ async function startApp(): Promise<ChildProcess> {
       MIDTRANS_SIGNATURE_SECRET_KEY: SIG_KEY,
       MIDTRANS_IS_PRODUCTION: "false",
       MIDTRANS_API_BASE: MOCK_BASE,
-      MIDTRANS_CALLBACK_URL: "https://imbs.test/pos",
+      // Kosongkan agar callback_url memakai origin request aplikasi.
+      MIDTRANS_CALLBACK_URL: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -241,6 +243,16 @@ async function main() {
     const kasir = await login("kasir.kemang@imbs.id");
     const admin = await login("admin@imbs.id");
 
+    const prevCallback = process.env.MIDTRANS_CALLBACK_URL;
+    delete process.env.MIDTRANS_CALLBACK_URL;
+    const originDefault = getGatewayConfig("https://app.contoh.id").callbackUrl;
+    process.env.MIDTRANS_CALLBACK_URL = "https://imbs.test/pos";
+    const envOverride = getGatewayConfig("https://app.contoh.id").callbackUrl;
+    if (prevCallback === undefined) delete process.env.MIDTRANS_CALLBACK_URL;
+    else process.env.MIDTRANS_CALLBACK_URL = prevCallback;
+    check("callback_url default memakai origin request", originDefault === "https://app.contoh.id/pos", originDefault);
+    check("MIDTRANS_CALLBACK_URL menimpa origin request", envOverride === "https://imbs.test/pos", envOverride);
+
     async function createUnpaid(branchId: string, cookie: string) {
       const res = await api("/api/pos/orders", cookie, "POST", {
         branchId,
@@ -293,7 +305,7 @@ async function main() {
     const gopayObj = sentGw.gopay as { enable_callback?: boolean; callback_url?: string } | undefined;
     check(
       "charge GoPay mengirim objek gopay + callback_url",
-      gopayObj?.enable_callback === true && gopayObj?.callback_url === "https://imbs.test/pos",
+      gopayObj?.enable_callback === true && gopayObj?.callback_url === `${APP}/pos`,
       JSON.stringify(gopayObj)
     );
     const reuseGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderGw.id, method: "GOPAY" });
@@ -306,9 +318,20 @@ async function main() {
     const spObj = sentSp.shopeepay as { callback_url?: string } | undefined;
     check(
       "charge ShopeePay mengirim objek shopeepay.callback_url",
-      spObj?.callback_url === "https://imbs.test/pos",
+      spObj?.callback_url === `${APP}/pos`,
       JSON.stringify(spObj)
     );
+    const orderHost = await createUnpaid(kemang.id, kasir);
+    const hostRes = await fetch(`${APP}/api/payments/gateway/charge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: kasir, "x-forwarded-host": "pos.contoh.id", "x-forwarded-proto": "https" },
+      body: JSON.stringify({ orderId: orderHost.id, method: "GOPAY" }),
+    });
+    const hostData = (await hostRes.json().catch(() => ({}))) as { payment?: { id: string } };
+    const hostRow = hostData.payment?.id ? await prisma.payment.findUniqueOrThrow({ where: { id: hostData.payment.id } }) : null;
+    const sentHost = hostRow?.merchantOrderId ? mockCharges.get(hostRow.merchantOrderId) || {} : {};
+    const hostObj = sentHost.gopay as { callback_url?: string } | undefined;
+    check("callback_url mengikuti origin request di belakang proxy", hostRes.status === 200 && hostObj?.callback_url === "https://pos.contoh.id/pos", JSON.stringify(hostObj));
     const invalidGw = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderSp.id, method: "OVO" });
     check("metode gateway tidak didukung ditolak", invalidGw.status === 400, `status ${invalidGw.status}`);
 

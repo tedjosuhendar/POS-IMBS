@@ -80,6 +80,7 @@ model MenuItem {
   price           Decimal @db.Decimal(18, 2)
   categoryId      String
   category        Category @relation(fields: [categoryId], references: [id])
+  station         String   @default("KITCHEN") // KITCHEN | BAR | BOTH (stasiun cetak)
   isPackage       Boolean  @default(false)
   isActive        Boolean  @default(true)
   dailyStockLimit Int? // batas stok menu harian
@@ -278,6 +279,7 @@ model OrderItem {
   lineTotal      Decimal @db.Decimal(18, 2)
   notes          String?
   packageOptions String? // JSON: [{ menuItemId, name, price }]
+  station        String    @default("KITCHEN") // snapshot stasiun cetak (KITCHEN | BAR | BOTH)
   isFree         Boolean   @default(false)
   status         String    @default("PENDING") // PENDING | PREPARING | READY | SERVED
 }

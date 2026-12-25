@@ -11,7 +11,7 @@ Palet warna mengikuti file `color pallete imbs.pdf`: indigo `#342C76` / `#342C75
 - **Refund & void terkontrol** — refund penuh pesanan lunas dengan PIN manajer (Super Admin/Admin POS), jurnal balik otomatis, stok bahan kembali, poin pelanggan ditarik, dan jejak audit.
 - **Bayar sendiri di QR meja & kiosk** — tamu dapat membayar tagihannya sendiri lewat QRIS/VA/dompet digital memakai token publik, tanpa menunggu kasir. Mode simulasi langsung melunasi tagihan.
 - **Kanal delivery (GoFood/GrabFood/ShopeeFood)** — webhook bertanda tangan HMAC membuat pesanan kanal `DELIVERY` yang sudah lunas (masuk Bank), idempoten per nomor pesanan platform.
-- **PWA & printer termal** — manifest + service worker untuk app shell offline, tombol pasang printer ESC/POS (WebUSB) untuk struk kasir dan tiket dapur.
+- **PWA & printer termal** — manifest + service worker untuk app shell offline, tombol pasang printer ESC/POS (WebUSB) dengan pilihan kertas 58 mm (32 kolom) atau 80 mm (48 kolom), cetak cek dapur (makanan), cek bar (minuman), checker, bill pelanggan, dan struk kasir. Stasiun cetak tiap menu diatur di Pengaturan.
 - **Tutup buku, laporan & audit** — neraca dan arus kas sederhana, tutup periode (YYYY-MM WIB) yang mengunci jurnal, margin menu dinamis dari resep + faktor susut, serta halaman Jejak Audit untuk Super Admin.
 - **Waktu operasional WIB** — batas hari/bulan laporan, rekap PPN harian, dan nomor dokumen memakai zona waktu Asia/Jakarta.
 - **Kanal pesanan** — QR meja (`/order/[branchId]/[tableId]`), Kiosk (`/kiosk`) dengan saran upsell, kanal GoFood/GrabFood/ShopeeFood tercatat di POS dan laporan.
@@ -108,6 +108,7 @@ Alur saat mode `midtrans`:
 1. Kasir memilih QRIS atau VA di modal pembayaran. Pesanan disimpan dulu sebagai tagihan terbuka (UNPAID), lalu `POST /api/payments/gateway/charge` membuat transaksi di Midtrans (`/v2/charge`). Baris `Payment` berstatus `PENDING` disimpan sebelum Midtrans dipanggil.
 2. Layar kasir menampilkan gambar QR atau nomor VA + bank + hitung mundur. Status dicek tiap 3 detik lewat `GET /api/payments/gateway/status?id=...` (server memanggil `GET /v2/{order_id}/status`).
 3. Midtrans mengirim notifikasi ke `POST /api/webhooks/midtrans`. Handler memverifikasi `SHA512(order_id + status_code + gross_amount + SignatureSecretKey)`, mencocokkan nominal, lalu menerapkan status secara idempoten dan monoton (PAID tidak bisa turun). Pelunasan membentuk jurnal penjualan + HPP dan poin pelanggan, sama seperti pelunasan kasir.
+   Callback GoPay/ShopeePay memakai `MIDTRANS_CALLBACK_URL` bila diisi; bila kosong, dipakai origin aplikasi dari request + `/pos` sehingga redirect kembali ke domain yang benar saat di-host sendiri.
 4. Bila kasir melunasi dengan metode lain saat QR/VA masih pending, percobaan itu ditandai `CANCELLED` dan dibatalkan di Midtrans. Pembayaran ganda yang tetap masuk dicatat `OVERPAID` tanpa jurnal kedua.
 
 Langkah sandbox:
@@ -122,8 +123,8 @@ Tanpa kunci Midtrans, mode simulasi tetap berjalan: QRIS/VA langsung dianggap lu
 
 
 ```bash
-npm run smoke            # 124 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, Decimal, byte ESC/POS, keamanan terhadap server berjalan (port 3000)
-npm run check:payments   # 43 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
+npm run smoke            # 129 pemeriksaan alur inti, refund, self-pay, kanal, tutup buku, PWA, Decimal, byte ESC/POS 32/48 kolom & tiket per stasiun, keamanan terhadap server berjalan (port 3000)
+npm run check:payments   # 46 pemeriksaan gateway (QRIS, VA, GoPay/ShopeePay, callback origin, webhook, polling, idempotensi) memakai server Midtrans tiruan lokal di port 4010 + server Next kedua di port 3100
 ```
 
 `check:payments` tidak memanggil Midtrans sungguhan. Uji ini butuh build terbaru dan database seed; jalankan `npm run db:reset` setelahnya bila ingin data bersih.
@@ -135,7 +136,7 @@ CI GitHub Actions (`.github/workflows/ci.yml`) menjalankan PostgreSQL 16, migras
 | Env | Fungsi |
 |---|---|
 | `CHANNEL_WEBHOOK_SECRET` | Rahasia HMAC bersama untuk webhook kanal delivery; opsional ditimpa per kanal dengan `GOFOOD_WEBHOOK_SECRET`, `GRABFOOD_WEBHOOK_SECRET`, `SHOPEEFOOD_WEBHOOK_SECRET`. Wajib di produksi. |
-| `MIDTRANS_CALLBACK_URL` | URL kembali ke aplikasi setelah bayar GoPay/ShopeePay; dikirim sebagai `shopeepay.callback_url` (wajib di Midtrans) dan `gopay.callback_url`. Default `https://imbs.id/pos`. |
+| `MIDTRANS_CALLBACK_URL` | URL kembali ke aplikasi setelah bayar GoPay/ShopeePay; dikirim sebagai `shopeepay.callback_url` (wajib di Midtrans) dan `gopay.callback_url`. Bila kosong, dipakai origin aplikasi dari request + `/pos` (menghormati `x-forwarded-host`/`x-forwarded-proto`). Env ini menimpa nilai tersebut. |
 
 Endpoint webhook kanal: `POST /api/webhooks/channels/{GOFOOD|GRABFOOD|SHOPEEFOOD}` dengan header `x-channel-signature` (HMAC-SHA256 hex dari raw body). Payload: `{ externalOrderId, branchCode, customerName, notes, items: [{ sku, qty, notes }] }`. Tanpa env rahasia di produksi, webhook ditolak 404.
 

@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
+import { assertBranch, errorResponse, guard, ok, requestOrigin, str } from "@/lib/api";
 import { paymentView, startGatewayCharge } from "@/lib/gateway";
 import { publicGatewayInfo } from "@/lib/midtrans";
 
@@ -18,7 +18,7 @@ export async function POST(req: Request) {
     if (!order) throw new Error("Pesanan tidak ditemukan");
     assertBranch(user, order.branchId);
 
-    const result = await startGatewayCharge({ orderId, method: method as "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY", bank: str(body.bank) || undefined });
+    const result = await startGatewayCharge({ orderId, method: method as "QRIS" | "VA" | "GOPAY" | "SHOPEEPAY", bank: str(body.bank) || undefined, origin: requestOrigin(req) });
     return ok({
       payment: paymentView(result.payment, result.order.orderNo),
       reused: result.reused,

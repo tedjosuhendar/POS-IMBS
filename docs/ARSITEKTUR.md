@@ -47,7 +47,7 @@ Next.js App Router  ──►  Server Component: baca data langsung via Prisma (
 prisma/schema.prisma        Skema pusat (37 model)
 prisma/migrations/          Migrasi SQL PostgreSQL (prisma migrate deploy)
 prisma/seed.ts              Data contoh 3 cabang, 14 hari transaksi, COA, aset, dll.
-scripts/smoke.ts            Uji asap 124 pemeriksaan terhadap server berjalan
+scripts/smoke.ts            Uji asap 129 pemeriksaan terhadap server berjalan
 scripts/payment-check.ts    Uji gateway QRIS/VA dengan server Midtrans tiruan lokal
 src/lib/orders.ts           Inti transaksi penjualan
 src/lib/inventory.ts        Ledger stok, konsumsi BOM, produksi
@@ -77,7 +77,7 @@ Database: **PostgreSQL 16+** (lokal, Docker, atau hosting terkelola). Skema dike
 | Domain | Model | Kunci relasi & catatan |
 |---|---|---|
 | Organisasi | `Branch`, `User` | `Branch.type`: OUTLET / CENTRAL_KITCHEN / WAREHOUSE. `Branch.taxRate`, `serviceRate` dipakai per cabang. `User.role`, `User.branchId`, `User.pin` untuk login cepat kasir. |
-| Katalog | `Category`, `MenuItem`, `PackageGroup`, `PackageOption`, `BranchMenuItem`, `Promotion` | `MenuItem.isPackage` + grup pilihan. `BranchMenuItem` menyimpan harga & ketersediaan per cabang (template harga per kanal/cabang). `Promotion.type`: PERCENT / AMOUNT / FREE_ITEM, bisa dibatasi per cabang dan kanal. |
+| Katalog | `Category`, `MenuItem`, `PackageGroup`, `PackageOption`, `BranchMenuItem`, `Promotion` | `MenuItem.isPackage` + grup pilihan. `MenuItem.station` (`KITCHEN`/`BAR`/`BOTH`) menentukan stasiun cetak tiket; `BranchMenuItem` menyimpan harga & ketersediaan per cabang (template harga per kanal/cabang). `Promotion.type`: PERCENT / AMOUNT / FREE_ITEM, bisa dibatasi per cabang dan kanal. |
 | Meja & tamu | `DiningTable`, `Reservation`, `Customer`, `Voucher` | `DiningTable.groupCode` untuk gabung meja. `Customer.points`, `tier`. `Voucher.pointsCost`, `customerId`, `isRedeemed`. |
 | Shift & penjualan | `Shift`, `Order`, `OrderItem`, `Payment` | `Order` menyimpan subtotal, diskon, service, PPN, pembulatan, total, dibayar, kembalian, kanal, status dapur, status bayar, `promotionName`, `fraudFlag`/`fraudNote`, `idempotencyKey` unik (aman untuk sinkronisasi offline), `parentOrderId` (hasil split bill). `Payment` mendukung banyak baris per pesanan (split bayar). |
 | Persediaan | `StockItem`, `StockBalance`, `StockMovement`, `StockTransfer`, `StockTransferItem`, `StockAdjustment`, `StockAdjustmentItem` | `StockBalance` unik per `(itemId, branchId)`. `StockMovement` adalah buku besar mutasi (positif masuk, negatif keluar) dengan `type` dan `refType/refId` untuk jejak audit. |
@@ -259,7 +259,7 @@ Mode dipilih lewat env: `PAYMENT_GATEWAY=simulate` (default, demo) atau `midtran
 | Dompet digital, EDC | Tercatat sebagai metode pembayaran tunai/non-tunai di kasir; belum ada panggilan ke penyedia | Tambahkan `payment_type` Midtrans (gopay/shopeepay/card) di `startGatewayCharge` bila diperlukan. |
 | GoFood, GrabFood, ShopeeFood | Kanal tersedia di POS dan laporan; belum ada integrasi API platform | Tambahkan adaptor penarikan pesanan dan penutupan settlement per kanal. |
 | CORETAX DJP | Rekap PPN + ekspor CSV | Sambungkan API e-faktur/CORETAX dan simpan status pelaporan. |
-| Printer struk & stiker dapur | Cetak via dialog browser (format struk 80 mm) | Integrasikan driver ESC/POS (WebUSB/Bluetooth) dan antrean cetak. |
+| Printer struk & tiket dapur/bar | ESC/POS via WebUSB (Chrome/Edge), kertas 58 mm (32 kolom) atau 80 mm (48 kolom), tiket per stasiun + checker + bill; dialog cetak browser tetap tersedia | Tambahkan dukungan Bluetooth dan antrean cetak terpusat bila dibutuhkan. |
 | OLIN | Prediksi statistik & aturan rekomendasi | Ganti ke model peramalan (mis. regresi/deret waktu) dan pencatatan hasil rekomendasi. |
 | Fraud | Aturan diskon & kembalian | Tambah profil risiko per kasir, void/refund, jam transaksi, dan skor model. |
 | Buku besar lanjutan | COA, jurnal otomatis/manual, neraca saldo, laba rugi, PPN | Tambah rekonsiliasi bank, jurnal berulang, tutup periode, laporan neraca & arus kas penuh, laporan multi-entitas. |
@@ -283,7 +283,7 @@ Akun demo (sandi `demo1234`): `admin@imbs.id` (Super Admin), `adminpos@imbs.id`,
 
 ## 8. Catatan tinjauan ulang
 
-Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 124/124 dan `npm run check:payments` 43/43):
+Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 129/129 dan `npm run check:payments` 46/46):
 
 - **RBAC:** peran KITCHEN tidak lagi bisa melunasi pesanan, membuka/menutup shift, atau mengubah meja (hanya `guard("pos")`); pindah meja lewat PATCH pesanan juga butuh peran POS.
 - **Batas cabang:** KASIR tidak bisa melunasi, charge, split, atau memindahkan pesanan/meja/shift cabang lain; shift POS selalu ditentukan server, bukan dari klien.
@@ -305,7 +305,14 @@ Perbaikan yang sudah masuk (diverifikasi `npm run smoke` 124/124 dan `npm run ch
 
 ### 8.2 Perbaikan gateway dompet digital & printer termal
 
-- **GoPay/ShopeePay:** `chargeEwallet` kini mengirim objek `gopay: { enable_callback: true, callback_url }` dan `shopeepay: { callback_url }` sesuai dokumentasi Midtrans Core API (sebelumnya objek wajib ini tidak dikirim sehingga charge ShopeePay/GoPay di sandbox berisiko ditolak). URL diatur lewat `MIDTRANS_CALLBACK_URL` (default `https://imbs.id/pos`).
+- **GoPay/ShopeePay:** `chargeEwallet` kini mengirim objek `gopay: { enable_callback: true, callback_url }` dan `shopeepay: { callback_url }` sesuai dokumentasi Midtrans Core API (sebelumnya objek wajib ini tidak dikirim sehingga charge ShopeePay/GoPay di sandbox berisiko ditolak). URL diatur lewat `MIDTRANS_CALLBACK_URL`; bila kosong dipakai origin aplikasi dari request + `/pos` (menghormati header proxy), jadi redirect tetap ke domain yang benar saat di-host sendiri.
 - **Kedaluwarsa QRIS:** `parseExpiry` membaca `expiry_time` maupun `expire_time` (QRIS mengembalikan `expire_time`), sehingga waktu kedaluwarsa dari charge QRIS tersimpan benar (WIB → UTC).
 - **WebUSB:** `sendEscPos` mencari antarmuka dengan endpoint bulk OUT di semua interface (bukan hanya interface 0), memeriksa status `transferOut` (stall/babble → pesan Indonesia), menutup perangkat lama saat pasang ulang, dan `pairUsbPrinter` menolak dengan pesan jelas bila halaman bukan HTTPS/localhost (WebUSB butuh secure context).
 - **ESC/POS:** `scripts/smoke.ts` memeriksa byte struk dan tiket dapur (init, rata tengah, tebal, karakter non-ASCII dibuang, potong kertas). Pengiriman ke printer fisik tetap belum diuji di lingkungan pengembangan.
+
+### 8.3 Kertas 80 mm dan tiket per tim
+
+- `EscPosBuilder` dan semua pembentuk byte (`buildReceiptEscPos`, `buildKitchenTicketEscPos`, `buildTicketForTarget`, `buildBillEscPos`) menerima lebar `32` atau `48` kolom. POS dan KDS punya pilihan lebar kertas di header (disimpan di `localStorage`).
+- Menu punya kolom `station` (`KITCHEN`/`BAR`/`BOTH`, migrasi `20261225070000_menu_station`) yang dapat diubah di Pengaturan; `OrderItem.station` menyimpan snapshot saat pesanan dibuat (paket mengikuti komponen yang dipilih).
+- Pilihan cetak: **Cek dapur (makanan)** → tiket `TIKET DAPUR` berisi item stasiun dapur; **Cek bar (minuman)** → tiket `TIKET BAR` berisi item stasiun bar; **Cek checker** → tiket `CEK PESANAN` berisi semua item dengan kotak centang; **Bill pelanggan** → bill berisi harga dan total. KDS memakai pilihan yang sama untuk tiket (tanpa bill).
+- `scripts/smoke.ts` memeriksa byte 48 kolom untuk struk, tiket dapur/bar, checker, dan bill, serta snapshot stasiun pada item pesanan.

@@ -57,6 +57,10 @@ function tierFor(points: number) {
   return "BRONZE";
 }
 
+function stationOf(station?: string | null) {
+  return station === "BAR" || station === "BOTH" ? station : "KITCHEN";
+}
+
 export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
   if (input.idempotencyKey) {
     const existing = await tx.order.findUnique({
@@ -92,6 +96,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
     lineTotal: number;
     notes?: string | null;
     packageOptions: { menuItemId: string; name: string; price: number }[];
+    station: string;
     isFree: boolean;
   };
 
@@ -122,6 +127,14 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
         options.push({ menuItemId: comp.id, name: comp.name, price: 0 });
       }
     }
+    // Stasiun cetak: paket mengikuti komponen yang dipilih (mis. kopi + croissant = BOTH).
+    let station = stationOf(menu.station);
+    if (menu.isPackage && options.length > 0) {
+      const parts = options.map((o) => stationOf(menuMap.get(o.menuItemId)?.station));
+      const hasFood = parts.some((s) => s !== "BAR");
+      const hasDrink = parts.some((s) => s !== "KITCHEN");
+      station = hasFood && hasDrink ? "BOTH" : hasDrink ? "BAR" : "KITCHEN";
+    }
     // Harga paket: harga menu (atau harga cabang) + selisih? Paket memakai harga menu paket.
     const unitPrice = roundRp(toNum(bi?.price ?? menu.price) + optionExtra);
     const qtyInt = qty;
@@ -135,6 +148,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
       lineTotal: roundRp(unitPrice * qtyInt - lineDiscount),
       notes: raw.notes || null,
       packageOptions: options,
+      station,
       isFree: false,
     });
   }
@@ -165,6 +179,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
               lineTotal: 0,
               notes: `Promo ${promo.name}`,
               packageOptions: [],
+              station: stationOf(freeMenu.station),
               isFree: true,
             });
           }
@@ -273,6 +288,7 @@ export async function createOrderCore(tx: Tx, input: CreateOrderInput) {
           lineTotal: i.lineTotal,
           notes: i.notes,
           packageOptions: i.packageOptions.length ? JSON.stringify(i.packageOptions) : null,
+          station: i.station,
           isFree: i.isFree,
         })),
       },

@@ -4,12 +4,13 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { CheckCircle, Storefront, WarningCircle } from "@phosphor-icons/react";
 import { formatIDR, CHANNELS } from "@/lib/money";
+import { STATIONS } from "@/lib/escpos";
 import { ROLE_LABEL } from "@/lib/access";
 import { Badge, Card, PageHeader, SectionTitle } from "@/components/ui";
 
 type BranchRow = { id: string; code: string; name: string; type: string; address: string | null; phone: string | null; taxRate: number; serviceRate: number };
 type UserRow = { id: string; name: string; email: string; role: string; isActive: boolean; branchName: string };
-type MenuRow = { id: string; sku: string; name: string; categoryName: string; price: number; isActive: boolean; dailyStockLimit: number | null; isPackage: boolean };
+type MenuRow = { id: string; sku: string; name: string; categoryName: string; station: string; price: number; isActive: boolean; dailyStockLimit: number | null; isPackage: boolean };
 type PromoRow = { id: string; name: string; type: string; value: number; minPurchase: number; channel: string | null; branchId: string | null; freeItemId: string | null; isActive: boolean };
 
 const PROMO_TYPE: Record<string, string> = { PERCENT: "Diskon %", AMOUNT: "Potongan Rp", FREE_ITEM: "Item gratis" };
@@ -24,6 +25,7 @@ function MenuEditRow({ row }: { row: MenuRow }) {
   const router = useRouter();
   const [price, setPrice] = useState(String(row.price));
   const [limit, setLimit] = useState(row.dailyStockLimit != null ? String(row.dailyStockLimit) : "");
+  const [station, setStation] = useState(row.station || "KITCHEN");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -33,7 +35,7 @@ function MenuEditRow({ row }: { row: MenuRow }) {
     const res = await fetch("/api/settings/menu", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: row.id, price: Number(price) || row.price, dailyStockLimit: limit === "" ? null : Number(limit), ...(isActive !== undefined ? { isActive } : {}) }),
+      body: JSON.stringify({ id: row.id, price: Number(price) || row.price, dailyStockLimit: limit === "" ? null : Number(limit), station, ...(isActive !== undefined ? { isActive } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -52,6 +54,13 @@ function MenuEditRow({ row }: { row: MenuRow }) {
       </td>
       <td>
         <input type="number" className="input num !w-24 !py-1.5 !text-xs" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="—" aria-label={`Batas harian ${row.name}`} />
+      </td>
+      <td>
+        <select className="select !w-36 !py-1.5 !text-xs" value={station} onChange={(e) => setStation(e.target.value)} aria-label={`Stasiun cetak ${row.name}`}>
+          {STATIONS.map((s) => (
+            <option key={s.value} value={s.value}>{s.label}</option>
+          ))}
+        </select>
       </td>
       <td>
         <Badge tone={row.isActive ? "mint" : "neutral"}>{row.isActive ? "Tersedia" : "Nonaktif"}</Badge>
@@ -105,6 +114,7 @@ export default function SettingsClient({
   const [mName, setMName] = useState("");
   const [mSku, setMSku] = useState("");
   const [mCategory, setMCategory] = useState(categories[0]?.id || "");
+  const [mStation, setMStation] = useState("KITCHEN");
   const [mPrice, setMPrice] = useState("");
   const [mLimit, setMLimit] = useState("");
   const [mDesc, setMDesc] = useState("");
@@ -185,6 +195,14 @@ export default function SettingsClient({
                 </select>
               </label>
               <label>
+                <span className="field-label">Stasiun cetak</span>
+                <select className="select" value={mStation} onChange={(e) => setMStation(e.target.value)}>
+                  {STATIONS.map((s) => (
+                    <option key={s.value} value={s.value}>{s.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label>
                 <span className="field-label">Harga (Rp)</span>
                 <input type="number" min={0} className="input num" value={mPrice} onChange={(e) => setMPrice(e.target.value)} />
               </label>
@@ -207,7 +225,7 @@ export default function SettingsClient({
             </div>
             <button
               onClick={() =>
-                call("menu", "/api/settings/menu", "POST", { name: mName, sku: mSku, categoryId: mCategory, price: Number(mPrice), dailyStockLimit: mLimit ? Number(mLimit) : null, description: mDesc, icon: mIcon }, "Menu baru ditambahkan", () => { setMName(""); setMSku(""); setMPrice(""); setMLimit(""); setMDesc(""); })
+                call("menu", "/api/settings/menu", "POST", { name: mName, sku: mSku, categoryId: mCategory, station: mStation, price: Number(mPrice), dailyStockLimit: mLimit ? Number(mLimit) : null, description: mDesc, icon: mIcon }, "Menu baru ditambahkan", () => { setMName(""); setMSku(""); setMPrice(""); setMLimit(""); setMDesc(""); setMStation("KITCHEN"); })
               }
               disabled={busy === "menu"}
               className="btn btn-sun mt-4"
@@ -225,6 +243,7 @@ export default function SettingsClient({
                     <th>Menu</th>
                     <th>Harga dasar</th>
                     <th>Batas harian</th>
+                    <th>Stasiun cetak</th>
                     <th>Status</th>
                     <th>Aksi</th>
                   </tr>

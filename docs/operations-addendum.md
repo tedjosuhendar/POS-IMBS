@@ -23,7 +23,7 @@ Dokumen ini melengkapi [ARSITEKTUR.md](ARSITEKTUR.md) untuk fitur yang ditambahk
 
 ## 4. Dompet digital Midtrans
 
-- `startGatewayCharge` menerima `QRIS`, `VA`, `GOPAY`, `SHOPEEPAY`; `chargeEwallet` memanggil `/v2/charge` dengan `payment_type: gopay|shopeepay`, objek `gopay: { enable_callback: true, callback_url }` atau `shopeepay: { callback_url }` (wajib menurut dokumentasi Midtrans; URL dari `MIDTRANS_CALLBACK_URL`, default `https://imbs.id/pos`), lalu menyimpan `deeplinkUrl` (dan `qrUrl` bila ada) di `Payment`.
+- `startGatewayCharge` menerima `QRIS`, `VA`, `GOPAY`, `SHOPEEPAY`; `chargeEwallet` memanggil `/v2/charge` dengan `payment_type: gopay|shopeepay`, objek `gopay: { enable_callback: true, callback_url }` atau `shopeepay: { callback_url }` (wajib menurut dokumentasi Midtrans; URL dari `MIDTRANS_CALLBACK_URL`, atau bila kosong origin aplikasi dari request + `/pos`), lalu menyimpan `deeplinkUrl` (dan `qrUrl` bila ada) di `Payment`.
 - `parseExpiry` menerima `expiry_time` (VA) dan `expire_time` (QRIS).
 - Modal gateway kasir menampilkan QR/tautan aplikasi. Metode tidak dikenal ditolak 400.
 
@@ -47,7 +47,9 @@ Dokumen ini melengkapi [ARSITEKTUR.md](ARSITEKTUR.md) untuk fitur yang ditambahk
 ## 8. PWA & printer termal
 
 - `public/manifest.webmanifest`, `public/sw.js`, `public/offline.html`; service worker mendaftar dari root layout (`ServiceWorkerRegister`). Navigasi network-first dengan fallback `/offline.html`; aset statis cache-first; API tidak di-cache.
-- `src/lib/escpos.ts` membentuk byte ESC/POS struk dan tiket dapur; `src/lib/escpos-web.ts` mengirimnya via WebUSB (Chrome/Edge). Tombol **Hubungkan printer** di POS/KDS, **Cetak printer** di modal struk, **Cetak tiket** di kartu KDS.
+- `src/lib/escpos.ts` membentuk byte ESC/POS struk, tiket dapur/bar/checker, dan bill; `src/lib/escpos-web.ts` mengirimnya via WebUSB (Chrome/Edge). Tombol **Hubungkan printer** di POS/KDS, **Cetak printer** di modal struk, **Cetak tiket** di kartu KDS.
+- **Lebar kertas:** pilihan 58 mm (32 kolom) atau 80 mm (48 kolom) ada di header POS dan KDS; pilihan disimpan di `localStorage` perangkat.
+- **Tiket per tim:** menu punya `station` (`KITCHEN` = dapur/makanan, `BAR` = bar/minuman, `BOTH` = keduanya) yang disimpan sebagai snapshot di `OrderItem` (migrasi `20261225070000_menu_station`). POS/KDS menyediakan cek dapur (item makanan), cek bar (item minuman), cek checker (semua item dengan kotak centang), dan bill pelanggan. Paket mengikuti stasiun komponen yang dipilih. Stasiun cetak dapat diubah di **Pengaturan → Menu & harga**.
 - WebUSB hanya berjalan di secure context (HTTPS atau localhost); di HTTP biasa tombol printer menampilkan pesan agar membuka aplikasi lewat HTTPS. `sendEscPos` memilih interface yang punya endpoint bulk OUT dan memeriksa status transfer.
 - Perangkat keras nyata belum diuji di lingkungan pengembangan; dialog cetak browser tetap tersedia sebagai cadangan.
 

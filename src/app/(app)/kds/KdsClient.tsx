@@ -4,11 +4,11 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowClockwise, CheckCircle, CookingPot, Flame, BellRinging, Printer } from "@phosphor-icons/react";
 import { CHANNELS, formatDate } from "@/lib/money";
-import { buildKitchenTicketEscPos } from "@/lib/escpos";
-import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter } from "@/lib/escpos-web";
+import { buildTicketForTarget, PAPER_WIDTHS, TICKET_TITLES, targetItemLabel, type PaperWidth, type TicketTarget } from "@/lib/escpos";
+import { pairUsbPrinter, sendEscPos, printerErrorMessage, hasUsbPrinter, savedPaperWidth, rememberPaperWidth } from "@/lib/escpos-web";
 import { PageHeader, Badge, badgeTone } from "@/components/ui";
 
-type KdsItem = { id: string; name: string; qty: number; notes: string | null; packageOptions: string[] };
+type KdsItem = { id: string; name: string; qty: number; notes: string | null; station: string; packageOptions: string[] };
 type KdsOrder = {
   id: string;
   orderNo: string;
@@ -35,6 +35,12 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [printerMsg, setPrinterMsg] = useState<string | null>(null);
+  const [paperWidth, setPaperWidth] = useState<PaperWidth>(32);
+  const [ticketTarget, setTicketTarget] = useState<TicketTarget>("CHECKER");
+
+  useEffect(() => {
+    setPaperWidth(savedPaperWidth());
+  }, []);
 
   async function pairPrinter() {
     try {
@@ -48,19 +54,27 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
   async function printTicket(o: KdsOrder) {
     setError(null);
     try {
+      const bytes = buildTicketForTarget(
+        {
+          branchName: branch.name,
+          orderNo: o.orderNo,
+          channelText: CHANNELS[o.channel] || o.channel,
+          tableName: o.tableName,
+          customerName: o.customerName,
+          createdAtText: formatDate(o.createdAt, true),
+          items: o.items.map((i) => ({ name: i.name, qty: i.qty, notes: i.notes, options: i.packageOptions, station: i.station })),
+          notes: o.notes,
+        },
+        ticketTarget,
+        paperWidth
+      );
+      if (!bytes) {
+        setPrinterMsg(`Tidak ada item ${targetItemLabel(ticketTarget)} pada ${o.orderNo}`);
+        return;
+      }
       if (!hasUsbPrinter()) await pairUsbPrinter();
-      const bytes = buildKitchenTicketEscPos({
-        branchName: branch.name,
-        orderNo: o.orderNo,
-        channelText: CHANNELS[o.channel] || o.channel,
-        tableName: o.tableName,
-        customerName: o.customerName,
-        createdAtText: formatDate(o.createdAt, true),
-        items: o.items.map((i) => ({ name: i.name, qty: i.qty, notes: i.notes, options: i.packageOptions })),
-        notes: o.notes,
-      });
       await sendEscPos(bytes);
-      setPrinterMsg(`Tiket dapur ${o.orderNo} terkirim ke printer`);
+      setPrinterMsg(`${TICKET_TITLES[ticketTarget]} ${o.orderNo} terkirim ke printer`);
     } catch (e) {
       setPrinterMsg(printerErrorMessage(e));
     }
@@ -104,6 +118,30 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
             <button onClick={() => setLang(lang === "id" ? "en" : "id")} className="btn btn-ghost btn-sm">
               {lang === "id" ? "Bahasa: Indonesia" : "Language: English"}
             </button>
+            <select
+              aria-label="Lebar kertas printer"
+              className="select !w-auto !py-1.5 !text-[11px]"
+              value={paperWidth}
+              onChange={(e) => {
+                const w: PaperWidth = e.target.value === "48" ? 48 : 32;
+                setPaperWidth(w);
+                rememberPaperWidth(w);
+              }}
+            >
+              {PAPER_WIDTHS.map((w) => (
+                <option key={w.value} value={w.value}>{w.label}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Jenis tiket"
+              className="select !w-auto !py-1.5 !text-[11px]"
+              value={ticketTarget}
+              onChange={(e) => setTicketTarget(e.target.value as TicketTarget)}
+            >
+              <option value="CHECKER">Semua item (checker)</option>
+              <option value="FOOD">Makanan (dapur)</option>
+              <option value="DRINK">Minuman (bar)</option>
+            </select>
             <button onClick={pairPrinter} className="btn btn-ghost btn-sm">
               <Printer size={14} weight="light" /> Hubungkan printer
             </button>
@@ -165,7 +203,7 @@ export default function KdsClient({ branch, initialOrders }: { branch: { id: str
                             {o.paymentStatus === "UNPAID" && <Badge tone="coral">{t("Belum bayar", "Unpaid")}</Badge>}
                           </div>
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            <button onClick={() => void printTicket(o)} className="btn btn-ghost btn-sm" title="Cetak tiket dapur ke printer termal">
+                            <button onClick={() => void printTicket(o)} className="btn btn-ghost btn-sm" title="Cetak tiket sesuai pilihan ke printer termal">
                               <Printer size={13} weight="light" /> Cetak tiket
                             </button>
                             {col.action && (
