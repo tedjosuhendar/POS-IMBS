@@ -1,8 +1,8 @@
 import { prisma } from "@/lib/prisma";
-import { assertBranch, errorResponse, fail, guard, ok, str } from "@/lib/api";
+import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
 import { can } from "@/lib/access";
 import { cancelProviderAttempts } from "@/lib/gateway";
-import { findManagerByPin } from "@/lib/approval";
+import { resolveManagerApproval } from "@/lib/approval";
 import { voidUnpaidOrder } from "@/lib/void-order";
 
 const VALID_STATUS = ["PENDING", "PREPARING", "READY", "COMPLETED", "CANCELLED"];
@@ -24,17 +24,30 @@ export async function PATCH(req: Request, ctx: { params: Promise<{ id: string }>
     if (body.status !== undefined && str(body.status) === "CANCELLED") {
       const reason = str(body.reason);
       const pin = str(body.managerPin);
+      const approvalToken = str(body.approvalToken);
       if (!reason) throw new Error("Alasan pembatalan wajib diisi");
-      if (!/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit)");
-      const approver = await findManagerByPin(prisma, pin, existing.branchId);
-      if (!approver) return fail("PIN manajer tidak valid untuk cabang ini", 403);
+      if (!approvalToken && !/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit) atau minta persetujuan manajer");
+      if (existing.paymentStatus === "PAID") throw new Error("Pesanan yang sudah dibayar tidak bisa dibatalkan; gunakan refund");
+      if (existing.paymentStatus === "REFUNDED") throw new Error("Pesanan sudah di-refund");
+      if (existing.status === "CANCELLED") throw new Error("Pesanan sudah dibatalkan");
+      if (existing.status === "COMPLETED") throw new Error("Pesanan selesai tidak bisa dibatalkan");
       const res = await prisma.$transaction(
-        (tx) =>
-          voidUnpaidOrder(tx, {
+        async (tx) => {
+          const approver = await resolveManagerApproval(tx, {
+            req,
+            actor: { id: user.id, name: user.name },
+            pin,
+            token: approvalToken || undefined,
+            purpose: "VOID",
+            entityId: existing.id,
+            branchId: existing.branchId,
+          });
+          return voidUnpaidOrder(tx, {
             orderId: id,
             reason,
             actor: { id: user.id, name: user.name, approverId: approver.id, approverName: approver.name },
-          }),
+          });
+        },
         { timeout: 20000 }
       );
       void cancelProviderAttempts(res.cancelledIds);

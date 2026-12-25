@@ -677,6 +677,92 @@ async function main() {
   const handoverClosed = await prisma.shift.findUniqueOrThrow({ where: { id: handoverOpen.data.shift.id } });
   check("shift asal ditutup saat serah terima", handoverClosed.status === "CLOSED" && (await prisma.auditLog.count({ where: { action: "SHIFT_HANDOVER", entityId: handoverClosed.id } })) === 1);
 
+  console.log("13. Persetujuan manajer sekali pakai, batas percobaan PIN, dan audit aksi sensitif");
+  const apOrderRes = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke Approval",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+  });
+  const apOrder = apOrderRes.data.order;
+  const tokenRes = await api("/api/approvals", kasir, "POST", { managerPin: "1111", purpose: "VOID", entityId: apOrder.id });
+  check("token persetujuan sekali pakai terbit", tokenRes.status === 200 && typeof tokenRes.data.approvalToken === "string" && tokenRes.data.approver?.role === "SUPER_ADMIN", JSON.stringify(tokenRes.data).slice(0, 200));
+  const wrongBranchApproval = await api("/api/approvals", admin, "POST", { managerPin: "2222", purpose: "STOCK_ADJUST", branchId: senopati.id });
+  check("PIN Admin POS cabang lain ditolak untuk cabang ini (403)", wrongBranchApproval.status === 403, `status ${wrongBranchApproval.status}`);
+  check("percobaan PIN salah tercatat di audit", (await prisma.auditLog.count({ where: { action: "APPROVAL_FAILED" } })) >= 1);
+  const voidWithToken = await api(`/api/orders/${apOrder.id}/void`, kasir, "POST", { reason: "Smoke token", approvalToken: tokenRes.data.approvalToken });
+  check("void dengan token persetujuan berhasil", voidWithToken.status === 200 && voidWithToken.data.order?.status === "CANCELLED", JSON.stringify(voidWithToken.data).slice(0, 200));
+  const apOrder2Res = await api("/api/public/orders", "", "POST", {
+    branchId: kemang.id,
+    tableId: tableK01.id,
+    channel: "QR",
+    customerName: "Smoke Reuse",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+  });
+  const apOrder2 = apOrder2Res.data.order;
+  const reuseToken = await api(`/api/orders/${apOrder2.id}/void`, kasir, "POST", { reason: "Smoke pakai ulang", approvalToken: tokenRes.data.approvalToken });
+  check("token yang sama ditolak saat dipakai ulang (403)", reuseToken.status === 403, `status ${reuseToken.status}`);
+  const expiredTok = `expired-${Date.now()}`;
+  await prisma.approvalToken.create({
+    data: {
+      token: expiredTok,
+      purpose: "VOID",
+      entityId: apOrder2.id,
+      branchId: kemang.id,
+      approverId: "smoke",
+      approverName: "Smoke",
+      approverEmail: "smoke@imbs.id",
+      approverRole: "SUPER_ADMIN",
+      expiresAt: new Date(Date.now() - 1000),
+    },
+  });
+  const expiredRes = await api(`/api/orders/${apOrder2.id}/void`, kasir, "POST", { reason: "Smoke kedaluwarsa", approvalToken: expiredTok });
+  check("token kedaluwarsa ditolak (403)", expiredRes.status === 403, `status ${expiredRes.status}`);
+  const directPinVoid = await api(`/api/orders/${apOrder2.id}/void`, kasir, "POST", { reason: "Smoke PIN langsung", managerPin: "1111" });
+  check("void dengan PIN langsung tetap didukung", directPinVoid.status === 200, `status ${directPinVoid.status}`);
+  const beansNow = (await prisma.stockBalance.findUniqueOrThrow({ where: { itemId_branchId: { itemId: beans.id, branchId: kemang.id } } })).qty;
+  const adjAudit = await api("/api/inventory/adjustments", admin, "POST", {
+    branchId: kemang.id,
+    reason: "STOCK_OPNAME",
+    notes: "Smoke audit stok",
+    items: [{ itemId: beans.id, countedQty: beansNow }],
+  });
+  check("opname stok dibuat & tercatat di audit", adjAudit.status === 200 && (await prisma.auditLog.count({ where: { action: "STOCK_ADJUST", entityId: adjAudit.data.adjustment?.id } })) === 1);
+  check("audit penerimaan barang & produksi tersedia", (await prisma.auditLog.count({ where: { action: "GOODS_RECEIPT" } })) >= 1 && (await prisma.auditLog.count({ where: { action: "PRODUCTION_RUN" } })) >= 1);
+  const auditShiftOpen = await api("/api/pos/shifts", admin, "POST", { action: "open", branchId: kemang.id, openingCash: 0, terminal: "POS-AUDIT" });
+  const discOrder = await api("/api/pos/orders", admin, "POST", {
+    branchId: kemang.id,
+    channel: "TAKEAWAY",
+    items: [{ menuItemId: menuKopi.id, qty: 1 }],
+    manualDiscount: 5000,
+    payments: [{ method: "CASH", amount: 100000 }],
+    idempotencyKey: `smoke-disc-${Date.now()}`,
+  });
+  check("pesanan dengan diskon manual dibuat", discOrder.status === 200 && discOrder.data.order?.discountTotal >= 5000, JSON.stringify(discOrder.data).slice(0, 200));
+  const discAudit = await prisma.auditLog.findFirst({ where: { action: "MANUAL_DISCOUNT", entityId: discOrder.data.order?.id } });
+  check("diskon manual tercatat di audit", !!discAudit && JSON.parse(discAudit.detail || "{}").manualDiscount === 5000);
+  if (auditShiftOpen.status === 200) {
+    const auditReport = await api(`/api/pos/shifts/report?branchId=${kemang.id}&shiftId=${auditShiftOpen.data.shift.id}`, admin, "GET");
+    await api("/api/pos/shifts", admin, "POST", { action: "close", branchId: kemang.id, closingCash: auditReport.data.report?.expectedCash || 0 });
+  }
+  let lastPinStatus = 0;
+  for (let i = 0; i < 5; i++) {
+    const r = await fetch(`${BASE}/api/approvals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", cookie: gudang, "x-forwarded-for": "203.0.113.77" },
+      body: JSON.stringify({ managerPin: "9999", purpose: "STOCK_ADJUST", branchId: ck.id }),
+    });
+    lastPinStatus = r.status;
+  }
+  check("PIN manajer dikunci sementara setelah 5 percobaan salah (429)", lastPinStatus === 429, `status ${lastPinStatus}`);
+  const lockedEvenNewIp = await fetch(`${BASE}/api/approvals`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", cookie: gudang, "x-forwarded-for": "203.0.113.78" },
+    body: JSON.stringify({ managerPin: "1111", purpose: "STOCK_ADJUST", branchId: ck.id }),
+  });
+  check("kunci PIN berlaku per pengguna walau IP berganti", lockedEvenNewIp.status === 429, `status ${lockedEvenNewIp.status}`);
+
   console.log(`\nSelesai: ${passed} lolos, ${failed} gagal`);
   if (failed > 0) process.exitCode = 1;
 }

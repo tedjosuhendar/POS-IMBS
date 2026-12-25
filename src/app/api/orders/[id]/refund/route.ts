@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { assertBranch, errorResponse, fail, guard, ok, str } from "@/lib/api";
-import { safeEqual } from "@/lib/auth";
+import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
+import { resolveManagerApproval } from "@/lib/approval";
 import { postJournal, CASH_CODE, BANK_CODE, SALES_REVENUE_CODE, VAT_OUT_CODE, COGS_CODE, INVENTORY_CODE } from "@/lib/accounting";
 import { restockOrderItem } from "@/lib/inventory";
 import { cancelProviderAttempts, markPendingCancelled } from "@/lib/gateway";
@@ -21,10 +21,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     const body = await req.json();
     const reason = str(body.reason);
     const pin = str(body.managerPin);
+    const approvalToken = str(body.approvalToken);
     const method = str(body.method).toUpperCase() || "CASH";
     const restock = body.restock !== false;
     if (!reason) throw new Error("Alasan refund wajib diisi");
-    if (!/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit)");
+    if (!approvalToken && !/^\d{4}$/.test(pin)) throw new Error("PIN manajer wajib diisi (4 digit) atau minta persetujuan manajer");
     if (!REFUND_METHODS.includes(method)) throw new Error("Metode refund harus CASH atau TRANSFER");
 
     const order = await prisma.order.findUnique({ where: { id }, include: { items: true } });
@@ -33,17 +34,22 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
     if (order.paymentStatus === "REFUNDED") throw new Error("Pesanan sudah di-refund");
     if (order.paymentStatus !== "PAID") throw new Error("Hanya pesanan lunas yang bisa di-refund");
 
-    // Persetujuan manajer: peran SUPER_ADMIN atau ADMIN_POS dengan PIN yang cocok.
-    const managers = await prisma.user.findMany({ where: { isActive: true, role: { in: ["SUPER_ADMIN", "ADMIN_POS"] } } });
-    const approver = managers.find((m) => safeEqual(m.pin, pin));
-    if (!approver) return fail("PIN manajer tidak valid", 403);
-
     let cancelledIds: string[] = [];
     const result = await prisma.$transaction(
       async (tx) => {
         const fresh = await tx.order.findUnique({ where: { id }, include: { items: true } });
         if (!fresh) throw new Error("Pesanan tidak ditemukan");
         if (fresh.paymentStatus !== "PAID") throw new Error("Pesanan tidak bisa di-refund");
+        // Persetujuan manajer: token sekali pakai atau PIN langsung (dibatasi percobaannya).
+        const approver = await resolveManagerApproval(tx, {
+          req,
+          actor: { id: user.id, name: user.name },
+          pin,
+          token: approvalToken || undefined,
+          purpose: "REFUND",
+          entityId: fresh.id,
+          branchId: fresh.branchId,
+        });
         const now = new Date();
         cancelledIds = await markPendingCancelled(tx, fresh.id, now);
 

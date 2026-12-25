@@ -2075,10 +2075,21 @@ function RefundModal({
     if (!/^\d{4}$/.test(pin)) return setError("PIN manajer wajib diisi (4 digit)");
     setBusy(true);
     setError(null);
+    const apr = await fetch("/api/approvals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ managerPin: pin, purpose: "REFUND", entityId: orderId }),
+    });
+    const aprData = await apr.json().catch(() => ({}));
+    if (!apr.ok) {
+      setBusy(false);
+      setError(aprData.error || "Persetujuan manajer gagal");
+      return;
+    }
     const res = await fetch(`/api/orders/${orderId}/refund`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason, method, restock, managerPin: pin }),
+      body: JSON.stringify({ reason, method, restock, approvalToken: aprData.approvalToken }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -2525,10 +2536,20 @@ function VoidOrderModal({ order, onClose, onDone, onError }: { order: OpenOrder;
     if (!reason.trim()) return onError("Alasan pembatalan wajib diisi");
     if (!/^\d{4}$/.test(pin)) return onError("PIN manajer wajib 4 digit");
     setBusy(true);
+    const apr = await fetch("/api/approvals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ managerPin: pin, purpose: "VOID", entityId: order.id }),
+    });
+    const aprData = await apr.json().catch(() => ({}));
+    if (!apr.ok) {
+      setBusy(false);
+      return onError(aprData.error || "Persetujuan manajer gagal");
+    }
     const res = await fetch(`/api/orders/${order.id}/void`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason, managerPin: pin }),
+      body: JSON.stringify({ reason, approvalToken: aprData.approvalToken }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);

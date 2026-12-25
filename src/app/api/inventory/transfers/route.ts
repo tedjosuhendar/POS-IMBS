@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { moveStock } from "@/lib/inventory";
 import { pickNo } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 // Goods Transfer Request → Goods Delivery (alur cepat: Simple Transfer)
 export async function POST(req: Request) {
@@ -42,6 +43,15 @@ export async function POST(req: Request) {
         await moveStock(tx, { itemId: i.itemId, branchId: fromBranchId, qty: -i.qty, type: "TRANSFER_OUT", refType: "TRANSFER", refId: trf.id, note: `Kirim ${trf.transferNo}`, createdBy: user.id });
       }
       return trf;
+    });
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      branchId: fromBranchId,
+      action: "STOCK_TRANSFER",
+      entity: "StockTransfer",
+      entityId: transfer.id,
+      detail: { transferNo: transfer.transferNo, fromBranchId, toBranchId, items: items.length },
     });
     return ok({ transfer });
   } catch (e) {

@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { runProduction } from "@/lib/inventory";
 import { pickNo } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 // Production Order — konsumsi bahan sesuai BOM (bisa bertingkat) dan hasil masuk stok
 export async function POST(req: Request) {
@@ -28,6 +29,15 @@ export async function POST(req: Request) {
       });
       return { order: updated, bomName: bom.name, outputQty: res.outputQty };
     }, { timeout: 20000 });
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      branchId,
+      action: "PRODUCTION_RUN",
+      entity: "ProductionOrder",
+      entityId: result.order.id,
+      detail: { prodNo: result.order.prodNo, bomName: result.bomName, qty: result.order.qty, outputQty: result.outputQty, materialCost: result.order.materialCost },
+    });
     return ok(result);
   } catch (e) {
     return errorResponse(e);

@@ -3,6 +3,7 @@ import { assertBranch, errorResponse, guard, ok, str } from "@/lib/api";
 import { moveStock } from "@/lib/inventory";
 import { postJournal, INVENTORY_CODE, AP_CODE } from "@/lib/accounting";
 import { pickNo, roundRp, toNum } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 // Goods Receipt: stok masuk sesuai BOM/PO dan utang usaha terbentuk
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
@@ -57,9 +58,18 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
         lines: [{ code: INVENTORY_CODE, debit: totalReceived }, { code: AP_CODE, credit: totalReceived }],
       });
       await tx.purchaseOrder.update({ where: { id: po.id }, data: { status: "RECEIVED" } });
-      return { gr, totalReceived };
+      return { gr, totalReceived, poNo: po.poNo, branchId: po.branchId };
     });
-    return ok(result);
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      branchId: result.branchId,
+      action: "GOODS_RECEIPT",
+      entity: "GoodsReceipt",
+      entityId: result.gr.id,
+      detail: { grNo: result.gr.grNo, poNo: result.poNo, totalReceived: result.totalReceived },
+    });
+    return ok({ gr: result.gr, totalReceived: result.totalReceived });
   } catch (e) {
     return errorResponse(e);
   }

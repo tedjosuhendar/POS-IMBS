@@ -3,6 +3,7 @@ import { assertBranch, errorResponse, guard, num, ok, str } from "@/lib/api";
 import { moveStock } from "@/lib/inventory";
 import { postJournal, COGS_CODE, INVENTORY_CODE } from "@/lib/accounting";
 import { pickNo, roundRp } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
 
 // Inventory Adjustment / stock opname / wastage
 export async function POST(req: Request) {
@@ -61,6 +62,15 @@ export async function POST(req: Request) {
         ],
       });
       return adj;
+    });
+    await logAudit(prisma, {
+      userId: user.id,
+      userName: user.name,
+      branchId,
+      action: "STOCK_ADJUST",
+      entity: "StockAdjustment",
+      entityId: adjustment.id,
+      detail: { adjNo: adjustment.adjNo, reason: adjustment.reason, items: items.length, notes: adjustment.notes },
     });
     return ok({ adjustment });
   } catch (e) {

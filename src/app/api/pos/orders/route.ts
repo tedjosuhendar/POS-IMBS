@@ -2,7 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { createOrderCore } from "@/lib/orders";
 import { assertBranch, errorResponse, fail, guard, ok, str } from "@/lib/api";
 import { getGatewayConfig } from "@/lib/midtrans";
-import { PAYMENT_METHODS } from "@/lib/money";
+import { logAudit } from "@/lib/audit";
+import { PAYMENT_METHODS, toNum } from "@/lib/money";
 
 const METHOD_CODES = new Set(PAYMENT_METHODS.map((m) => m.code));
 
@@ -58,6 +59,26 @@ export async function POST(req: Request) {
       { timeout: 20000 }
     );
 
+    const manual = Number(body.manualDiscount) || 0;
+    const manualPercent = Number(body.manualDiscountPercent) || 0;
+    if (!result.duplicate && (manual > 0 || manualPercent > 0)) {
+      await logAudit(prisma, {
+        userId: user.id,
+        userName: user.name,
+        branchId,
+        action: "MANUAL_DISCOUNT",
+        entity: "Order",
+        entityId: result.order.id,
+        detail: {
+          orderNo: result.order.orderNo,
+          subtotal: toNum(result.order.subtotal),
+          discountTotal: toNum(result.order.discountTotal),
+          promotionName: result.order.promotionName,
+          manualDiscount: manual,
+          manualDiscountPercent: manualPercent,
+        },
+      });
+    }
     return ok({ order: result.order, duplicate: result.duplicate });
   } catch (e) {
     return errorResponse(e);

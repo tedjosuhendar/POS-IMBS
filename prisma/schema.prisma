@@ -604,6 +604,28 @@ model AuditLog {
   @@index([entity, entityId])
 }
 
+// Persetujuan manajer sekali pakai untuk aksi sensitif (refund, void, diskon manual, ubah harga, stok, shift).
+model ApprovalToken {
+  id            String    @id @default(cuid())
+  token         String    @unique
+  purpose       String
+  entityId      String?
+  branchId      String
+  approverId    String
+  approverName  String
+  approverEmail String
+  approverRole  String
+  approverBranchId String?
+  requestedBy   String?
+  expiresAt     DateTime
+  usedAt        DateTime?
+  usedBy        String?
+  createdAt     DateTime  @default(now())
+
+  @@index([expiresAt])
+  @@index([entityId, purpose])
+}
+
 // ─────────────────────────── Keuangan, Anggaran & Akuntansi ───────────────────────────
 
 model CashTransaction {

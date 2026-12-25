@@ -33,6 +33,11 @@ export function assertBranch(user: { role: string; branchId: string | null }, br
 }
 
 export function errorResponse(e: unknown) {
+  // Kesalahan dengan status HTTP eksplisit (mis. persetujuan manajer 403/429) diteruskan apa adanya.
+  const status = typeof e === "object" && e !== null && "status" in e ? Number((e as { status?: unknown }).status) : NaN;
+  if (Number.isFinite(status) && status >= 400 && status <= 499) {
+    return fail(e instanceof Error ? e.message : "Permintaan ditolak", status);
+  }
   const code = typeof e === "object" && e !== null && "code" in e ? String((e as { code?: unknown }).code) : "";
   if (code.startsWith("P")) {
     // Kesalahan Prisma (constraint, data hilang) tidak perlu membocorkan detail internal.
