@@ -142,6 +142,39 @@ function startMock(): Promise<http.Server> {
         send(200, st || { status_code: "404", status_message: "Transaction doesn't exist." });
         return;
       }
+      const refundMatch = url.match(/^\/v2\/([^/]+)\/refund$/);
+      if (req.method === "POST" && refundMatch) {
+        const orderId = decodeURIComponent(refundMatch[1]);
+        const rp = JSON.parse(body || "{}") as Json;
+        const st = mockState.get(orderId);
+        const stStatus = String(st?.transaction_status || "");
+        if (!st || (stStatus !== "settlement" && stStatus !== "partial_refund")) {
+          send(200, { status_code: "412", status_message: "Transaction cannot be refunded" });
+          return;
+        }
+        const gross = Number(String(st.gross_amount || "0").replace(/\.00$/, "")) || 0;
+        const prevRefunded = Number(st.refunded_amount || 0);
+        const remaining = gross - prevRefunded;
+        const requested = rp.amount !== undefined ? Number(rp.amount) : remaining;
+        if (!Number.isFinite(requested) || requested <= 0 || requested > remaining) {
+          send(200, { status_code: "412", status_message: "Refund amount exceeds remaining" });
+          return;
+        }
+        const newRefunded = prevRefunded + requested;
+        const partial = newRefunded < gross;
+        mockCharges.set(`refund:${orderId}`, rp);
+        mockState.set(orderId, { ...st, transaction_status: partial ? "partial_refund" : "refund", refunded_amount: newRefunded });
+        send(200, {
+          status_code: "200",
+          status_message: "Success, refund transaction is processed",
+          transaction_id: st.transaction_id,
+          order_id: orderId,
+          gross_amount: st.gross_amount,
+          refund_amount: requested,
+          transaction_status: partial ? "partial_refund" : "refund",
+        });
+        return;
+      }
       const cancelMatch = url.match(/^\/v2\/([^/]+)\/cancel$/);
       if (req.method === "POST" && cancelMatch) {
         const orderId = decodeURIComponent(cancelMatch[1]);
@@ -417,6 +450,52 @@ async function main() {
     const lateHookE = await api("/api/webhooks/midtrans", "", "POST", webhookPayload(rowE.merchantOrderId!, "200", grossE, "settlement"));
     check("pembayaran ganda ditandai OVERPAID", lateHookE.status === 200 && lateHookE.data.state === "OVERPAID", JSON.stringify(lateHookE.data));
     check("tidak ada jurnal ganda untuk pembayaran ganda", (await prisma.journalEntry.count({ where: { refType: "ORDER", refId: orderE.id } })) === 1);
+
+    console.log("6. Rekonsiliasi otomatis & refund Midtrans penuh/sebagian");
+    const orderF = await createUnpaid(kemang.id, kasir);
+    const chargeF = await api("/api/payments/gateway/charge", kasir, "POST", { orderId: orderF.id, method: "QRIS" });
+    const payF = chargeF.data.payment as { id: string };
+    const rowF = await prisma.payment.findUniqueOrThrow({ where: { id: payF.id } });
+    // Notifikasi settlement tidak pernah masuk; job rekonsiliasi harus menemukannya.
+    mockState.set(rowF.merchantOrderId!, { ...(mockState.get(rowF.merchantOrderId!) || {}), transaction_status: "settlement", status_code: "200" });
+    const reconcileJob = await api("/api/jobs/reconcile", admin, "POST", {});
+    check("job rekonsiliasi 200 & memeriksa pembayaran pending", reconcileJob.status === 200 && (reconcileJob.data.checked as number) >= 1 && reconcileJob.data.gatewayEnabled === true, JSON.stringify(reconcileJob.data).slice(0, 240));
+    const orderFPaid = await prisma.order.findUniqueOrThrow({ where: { id: orderF.id } });
+    const payFAfter = await prisma.payment.findUniqueOrThrow({ where: { id: payF.id } });
+    check("notifikasi terlewat dilunasi oleh rekonsiliasi", orderFPaid.paymentStatus === "PAID" && payFAfter.status === "SETTLED" && payFAfter.reconcileStatus === "MATCHED");
+    const reconList = await api("/api/payments/reconcile", admin, "GET");
+    const reconSummary = (reconList.data.summary || {}) as Record<string, number>;
+    check("daftar rekonsiliasi memuat status per transaksi", reconList.status === 200 && (reconSummary.MATCHED || 0) >= 1 && (reconList.data.payments as { orderNo: string }[]).some((p) => p.orderNo === orderF.orderNo), JSON.stringify(reconList.data).slice(0, 240));
+    const reconKasir = await api("/api/payments/reconcile", kasir, "GET");
+    check("kasir tidak boleh membuka rekonsiliasi (403)", reconKasir.status === 403, `status ${reconKasir.status}`);
+    const misPay = await api("/api/webhooks/midtrans", "", "POST", webhookPayload("UNKNOWN-MISMATCH", "200", "1000.00", "settlement"));
+    check("webhook order tak dikenal diabaikan", misPay.status === 200 && misPay.data.ignored === true);
+
+    const partialGw = await api(`/api/orders/${orderB.id}/refund`, admin, "POST", { reason: "Smoke refund sebagian gateway", method: "MIDTRANS", amount: 10000, managerPin: "1111", restock: false });
+    check("refund sebagian via Midtrans 200", partialGw.status === 200 && partialGw.data.fullyRefunded === false && partialGw.data.remaining === orderB.total - 10000, JSON.stringify(partialGw.data).slice(0, 240));
+    const orderBPartial = await prisma.order.findUniqueOrThrow({ where: { id: orderB.id } });
+    check("refund sebagian: pesanan tetap PAID & refundTotal tercatat", orderBPartial.paymentStatus === "PAID" && toNum(orderBPartial.refundTotal) === 10000);
+    const payBPartial = await prisma.payment.findUniqueOrThrow({ where: { id: payB.id } });
+    check("status rekonsiliasi pembayaran menjadi PARTIAL_REFUND", payBPartial.reconcileStatus === "PARTIAL_REFUND");
+    const sentRefund = mockCharges.get(`refund:${rowB.merchantOrderId!}`) as { amount?: number; refund_key?: string; reason?: string } | undefined;
+    check("Midtrans menerima permintaan refund sebagian 10.000", sentRefund?.amount === 10000 && typeof sentRefund?.refund_key === "string" && sentRefund?.reason === "Smoke refund sebagian gateway", JSON.stringify(sentRefund));
+    const journalPartial = await prisma.journalEntry.findFirst({ where: { refType: "REFUND", refId: orderB.id }, include: { lines: true } });
+    const pDr = (journalPartial?.lines || []).reduce((s, l) => s + toNum(l.debit), 0);
+    const pCr = (journalPartial?.lines || []).reduce((s, l) => s + toNum(l.credit), 0);
+    check("jurnal refund sebagian seimbang & mengkredit bank 10.000", !!journalPartial && Math.abs(pDr - pCr) < 0.01 && (journalPartial.lines || []).some((l) => toNum(l.credit) === 10000 && l.accountId !== ""), `Dr ${pDr} Cr ${pCr}`);
+    const overRefund = await api(`/api/orders/${orderB.id}/refund`, admin, "POST", { reason: "Smoke lebih", method: "MIDTRANS", amount: orderB.total, managerPin: "1111" });
+    check("refund melebihi sisa ditolak", overRefund.status === 400, `status ${overRefund.status}`);
+    const fullGw = await api(`/api/orders/${orderB.id}/refund`, admin, "POST", { reason: "Smoke refund penuh gateway", method: "MIDTRANS", managerPin: "1111" });
+    check("refund sisa lewat Midtrans melunasi refund", fullGw.status === 200 && fullGw.data.fullyRefunded === true && fullGw.data.remaining === 0, JSON.stringify(fullGw.data).slice(0, 240));
+    const orderBFull = await prisma.order.findUniqueOrThrow({ where: { id: orderB.id } });
+    const payBFull = await prisma.payment.findUniqueOrThrow({ where: { id: payB.id } });
+    check("pesanan REFUNDED penuh & pembayaran REFUNDED", orderBFull.paymentStatus === "REFUNDED" && payBFull.status === "SETTLED" && payBFull.reconcileStatus === "REFUNDED" && toNum(orderBFull.refundTotal) === orderB.total);
+    const sentRefundFull = mockCharges.get(`refund:${rowB.merchantOrderId!}`) as { amount?: number; refund_key?: string } | undefined;
+    check("refund penuh dikirim tanpa amount (penuh di Midtrans)", sentRefundFull?.amount === undefined && typeof sentRefundFull?.refund_key === "string", JSON.stringify(sentRefundFull));
+    const notGateway = await api(`/api/orders/${orderD.id}/refund`, admin, "POST", { reason: "Smoke bukan gateway", method: "MIDTRANS", managerPin: "1111" });
+    check("refund Midtrans untuk pesanan tunai ditolak", notGateway.status === 400, `status ${notGateway.status}`);
+    const refundsB = await prisma.refund.findMany({ where: { orderId: orderB.id } });
+    check("dua baris refund (sebagian + sisa) tersimpan", refundsB.length === 2 && refundsB.reduce((s, r) => s + toNum(r.amount), 0) === orderB.total && refundsB.every((r) => r.provider === "MIDTRANS" && !!r.gatewayRefundId));
   } finally {
     app.kill();
     await new Promise<void>((resolve) => mock.close(() => resolve()));

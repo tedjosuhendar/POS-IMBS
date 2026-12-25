@@ -210,7 +210,11 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
       const gross = Number(payload.gross_amount);
       if (Number.isFinite(gross) && Math.abs(gross - toNum(payment.amount)) > 0.01) {
         console.error(`[gateway] nominal tidak cocok untuk ${payment.merchantOrderId}: provider=${String(payload.gross_amount)} lokal=${payment.amount}`);
-        await tx.payment.update({ where: { id: payment.id }, data: { lastSyncedAt: new Date() } });
+        const note = `Nominal provider ${String(payload.gross_amount)} berbeda dari tagihan lokal ${toNum(payment.amount)}`;
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { lastSyncedAt: new Date(), lastReconciledAt: new Date(), reconcileStatus: "MISMATCH", reconcileNote: note },
+        });
         return { changed: false, state: "IGNORED", orderId: order.id };
       }
 
@@ -225,7 +229,7 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
         const bank = vaNumbers[0]?.bank || payment.bank;
         await tx.payment.update({
           where: { id: payment.id },
-          data: { ...base, expiryTime: parseExpiry(payload) || payment.expiryTime, vaNumber, bank },
+          data: { ...base, expiryTime: parseExpiry(payload) || payment.expiryTime, vaNumber, bank, lastReconciledAt: now, reconcileStatus: "PENDING", reconcileNote: null },
         });
         return { changed: true, state, orderId: order.id };
       }
@@ -234,11 +238,17 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
         if (payment.status === "SETTLED") return { changed: false, state, orderId: order.id };
         if (order.paymentStatus === "PAID" || order.status === "CANCELLED") {
           // Sudah lunas lewat metode lain atau pesanan batal: catat kelebihan bayar, jangan jurnal dua kali.
-          await tx.payment.update({ where: { id: payment.id }, data: { ...base, status: "OVERPAID", paidAt: now } });
+          await tx.payment.update({
+            where: { id: payment.id },
+            data: { ...base, status: "OVERPAID", paidAt: now, lastReconciledAt: now, reconcileStatus: "OVERPAID", reconcileNote: "Dibayar setelah pesanan lunas lewat metode lain atau dibatalkan" },
+          });
           console.warn(`[gateway] pembayaran ganda untuk ${order.orderNo}; perlu refund manual`);
           return { changed: true, state: "OVERPAID", orderId: order.id };
         }
-        await tx.payment.update({ where: { id: payment.id }, data: { ...base, status: "SETTLED", paidAt: now } });
+        await tx.payment.update({
+          where: { id: payment.id },
+          data: { ...base, status: "SETTLED", paidAt: now, lastReconciledAt: now, reconcileStatus: "MATCHED", reconcileNote: null },
+        });
         await tx.payment.updateMany({
           where: { orderId: order.id, id: { not: payment.id }, status: "PENDING" },
           data: { status: "CANCELLED", lastSyncedAt: now },
@@ -256,7 +266,7 @@ export async function applyGatewayPayload(paymentId: string, payload: Record<str
 
       if (state === "EXPIRED" || state === "FAILED") {
         if (payment.status !== "PENDING") return { changed: false, state, orderId: order.id };
-        await tx.payment.update({ where: { id: payment.id }, data: { ...base, status: state } });
+        await tx.payment.update({ where: { id: payment.id }, data: { ...base, status: state, lastReconciledAt: now, reconcileStatus: state } });
         return { changed: true, state, orderId: order.id };
       }
 

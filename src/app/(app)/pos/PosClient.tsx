@@ -2063,6 +2063,7 @@ function RefundModal({
   const [orderId, setOrderId] = useState(orders[0]?.id || "");
   const [reason, setReason] = useState("");
   const [method, setMethod] = useState("CASH");
+  const [amount, setAmount] = useState("");
   const [restock, setRestock] = useState(true);
   const [pin, setPin] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2089,7 +2090,7 @@ function RefundModal({
     const res = await fetch(`/api/orders/${orderId}/refund`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason, method, restock, approvalToken: aprData.approvalToken }),
+      body: JSON.stringify({ reason, method, restock, approvalToken: aprData.approvalToken, ...(amount !== "" ? { amount: Number(amount) } : {}) }),
     });
     const data = await res.json().catch(() => ({}));
     setBusy(false);
@@ -2097,15 +2098,19 @@ function RefundModal({
       setError(data.error || "Refund gagal");
       return;
     }
-    onDone(`Refund ${selected?.orderNo || ""} berhasil · jurnal ${data.journalNo || "-"}`);
+    onDone(
+      data.fullyRefunded
+        ? `Refund penuh ${selected?.orderNo || ""} berhasil · jurnal ${data.journalNo || "-"}`
+        : `Refund sebagian ${selected?.orderNo || ""} berhasil · sisa ${formatIDR(data.remaining || 0)}`
+    );
   }
 
   return (
     <Overlay onClose={onClose}>
       <div className="mb-4 flex items-start justify-between gap-3">
         <div>
-          <h3 className="display text-xl font-semibold">Refund / void pesanan</h3>
-          <p className="mt-1 text-xs text-ink/50">Refund penuh dengan persetujuan PIN manajer. Jurnal balik dan stok kembali dibuat otomatis.</p>
+          <h3 className="display text-xl font-semibold">Refund pesanan</h3>
+          <p className="mt-1 text-xs text-ink/50">Refund penuh atau sebagian dengan persetujuan PIN manajer. Jurnal balik dibuat otomatis; stok kembali hanya untuk refund penuh.</p>
         </div>
         <button aria-label="Tutup" onClick={onClose} className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-soft text-violet">
           <X size={15} weight="bold" />
@@ -2133,6 +2138,7 @@ function RefundModal({
             <select className="select !py-2 !text-xs" value={method} onChange={(e) => setMethod(e.target.value)}>
               <option value="CASH">Tunai</option>
               <option value="TRANSFER">Transfer bank</option>
+              <option value="MIDTRANS">Refund lewat Midtrans (gateway)</option>
             </select>
           </label>
           <label>
@@ -2140,11 +2146,15 @@ function RefundModal({
             <input className="input num !py-2 !text-xs" type="password" inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} placeholder="4 digit" />
           </label>
         </div>
+        <label className="block">
+          <span className="field-label">Jumlah refund sebagian (Rp, kosongkan untuk penuh)</span>
+          <input type="number" min={0} className="input num !py-2 !text-xs" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={selected ? `Penuh: ${formatIDR(selected.total)}` : "0"} />
+        </label>
         <label className="flex items-center gap-2 text-xs text-ink/70">
           <input type="checkbox" className="h-4 w-4 accent-[#342c76]" checked={restock} onChange={(e) => setRestock(e.target.checked)} />
-          Kembalikan stok bahan ke cabang
+          Kembalikan stok bahan ke cabang (hanya berlaku untuk refund penuh)
         </label>
-        {selected && <p className="rounded-2xl bg-violet-soft/50 px-3 py-2 text-[11px] text-ink/60">Total refund: <span className="num font-semibold text-violet">{formatIDR(selected.total)}</span></p>}
+        {selected && <p className="rounded-2xl bg-violet-soft/50 px-3 py-2 text-[11px] text-ink/60">Total pesanan: <span className="num font-semibold text-violet">{formatIDR(selected.total)}</span>{amount !== "" ? <> · refund: <span className="num font-semibold text-violet">{formatIDR(Number(amount) || 0)}</span></> : null}</p>}
         {error && <p role="alert" className="rounded-xl bg-[#fbeceb] px-3 py-2 text-xs font-medium text-coral">{error}</p>}
         <div className="grid grid-cols-2 gap-2">
           <button onClick={onClose} className="btn btn-soft">Batal</button>

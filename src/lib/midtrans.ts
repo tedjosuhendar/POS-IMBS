@@ -191,6 +191,29 @@ export async function getTransactionStatus(cfg: GatewayConfig, orderId: string) 
   return call(cfg, "GET", `/v2/${encodeURIComponent(orderId)}/status`, undefined, { acceptWithTransaction: true });
 }
 
+/** Refund penuh atau sebagian transaksi Midtrans yang sudah lunas. */
+export async function refundTransaction(
+  cfg: GatewayConfig,
+  orderId: string,
+  input: { amount?: number; reason?: string; refundKey: string }
+) {
+  if (!cfg.enabled) return { ok: false as const, error: "Gateway pembayaran belum aktif" };
+  const res = await call(cfg, "POST", `/v2/${encodeURIComponent(orderId)}/refund`, {
+    refund_key: input.refundKey,
+    ...(input.amount !== undefined ? { amount: Math.round(input.amount) } : {}),
+    ...(input.reason ? { reason: input.reason.slice(0, 200) } : {}),
+  });
+  if (!res.ok) return { ok: false as const, error: res.error || "Midtrans menolak refund", httpStatus: res.httpStatus };
+  const rawAmount = res.data.refund_amount;
+  const refundAmount = typeof rawAmount === "number" ? rawAmount : Number(rawAmount) || null;
+  return {
+    ok: true as const,
+    refundKey: input.refundKey,
+    refundAmount,
+    transactionStatus: typeof res.data.transaction_status === "string" ? res.data.transaction_status : null,
+  };
+}
+
 /** Membatalkan transaksi pending di Midtrans (best-effort; kegagalan tidak menggagalkan alur lokal). */
 export async function cancelTransaction(cfg: GatewayConfig, orderId: string) {
   if (!cfg.enabled) return;

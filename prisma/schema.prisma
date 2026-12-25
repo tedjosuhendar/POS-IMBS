@@ -309,6 +309,9 @@ model Payment {
   expiryTime      DateTime?
   deeplinkUrl     String? // URL aplikasi dompet digital (GoPay/ShopeePay)
   lastSyncedAt    DateTime?
+  reconcileStatus String? // MATCHED | PENDING | MISMATCH | OVERPAID | EXPIRED | FAILED | REFUNDED | PARTIAL_REFUND
+  reconcileNote   String?
+  lastReconciledAt DateTime?
   paidAt          DateTime  @default(now())
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -568,11 +571,14 @@ model Refund {
   branchId   String
   amount     Decimal @db.Decimal(18, 2)
   reason     String
-  method     String   @default("CASH") // CASH | TRANSFER
+  method     String   @default("CASH") // CASH | TRANSFER | MIDTRANS
   restock    Boolean  @default(true)
   approvedBy String?
   createdBy  String?
   journalNo  String?
+  provider   String? // MIDTRANS untuk refund lewat gateway
+  gatewayRefundId String?
+  status     String   @default("DONE") // DONE | PENDING | FAILED
   createdAt  DateTime @default(now())
 
   @@index([branchId, createdAt])

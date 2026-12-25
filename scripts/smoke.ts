@@ -763,6 +763,28 @@ async function main() {
   });
   check("kunci PIN berlaku per pengguna walau IP berganti", lockedEvenNewIp.status === 429, `status ${lockedEvenNewIp.status}`);
 
+  console.log("14. Refund sebagian & job rekonsiliasi pembayaran");
+  const partialOrderId = shiftOrder.data.order?.id as string | undefined;
+  const partialRes = partialOrderId ? await api(`/api/orders/${partialOrderId}/refund`, admin, "POST", { reason: "Smoke refund sebagian", amount: 10000, method: "CASH", managerPin: "1111", restock: true }) : { status: 0, data: {} as Record<string, unknown> };
+  check("refund sebagian tunai 200 & sisa tercatat", partialRes.status === 200 && partialRes.data.fullyRefunded === false && partialRes.data.remaining === 52160, JSON.stringify(partialRes.data).slice(0, 200));
+  const partialRow = partialOrderId ? await prisma.order.findUniqueOrThrow({ where: { id: partialOrderId } }) : null;
+  check("refund sebagian tidak mengubah status lunas & stok tidak kembali", !!partialRow && partialRow.paymentStatus === "PAID" && toNum(partialRow.refundTotal) === 10000 && (await prisma.refund.findFirst({ where: { orderId: partialOrderId } }))?.restock === false);
+  const partialJournal = partialOrderId ? await prisma.journalEntry.findFirst({ where: { refType: "REFUND", refId: partialOrderId }, include: { lines: true } }) : null;
+  check("jurnal refund sebagian seimbang", !!partialJournal && Math.abs((partialJournal.lines || []).reduce((s, l) => s + toNum(l.debit), 0) - (partialJournal.lines || []).reduce((s, l) => s + toNum(l.credit), 0)) < 0.01);
+  const overPartial = partialOrderId ? await api(`/api/orders/${partialOrderId}/refund`, admin, "POST", { reason: "Smoke lebih", amount: 999999, managerPin: "1111" }) : { status: 0 };
+  check("refund melebihi sisa ditolak", overPartial.status === 400, `status ${overPartial.status}`);
+  const finishRefund = partialOrderId ? await api(`/api/orders/${partialOrderId}/refund`, admin, "POST", { reason: "Smoke lunasi refund", managerPin: "1111" }) : { status: 0, data: {} as Record<string, unknown> };
+  const finishedRow = partialOrderId ? await prisma.order.findUniqueOrThrow({ where: { id: partialOrderId } }) : null;
+  check("refund sisa melunasi refund penuh", finishRefund.status === 200 && finishRefund.data.fullyRefunded === true && !!finishedRow && finishedRow.paymentStatus === "REFUNDED" && toNum(finishedRow.refundTotal) === 62160);
+  const reconcileJob = await api("/api/jobs/reconcile", admin, "POST", {});
+  check("job rekonsiliasi berjalan tanpa gateway aktif", reconcileJob.status === 200 && reconcileJob.data.gatewayEnabled === false, JSON.stringify(reconcileJob.data));
+  const reconcileList = await api(`/api/payments/reconcile?branchId=${kemang.id}`, admin, "GET");
+  check("daftar rekonsiliasi 200", reconcileList.status === 200 && !!reconcileList.data.summary);
+  const reconcileKasir = await api("/api/payments/reconcile", kasir, "GET");
+  check("kasir ditolak dari rekonsiliasi (403)", reconcileKasir.status === 403, `status ${reconcileKasir.status}`);
+  const financeHtml = await (await fetch(`${BASE}/finance`, { headers: { cookie: admin } })).text();
+  check("halaman keuangan memuat panel rekonsiliasi", financeHtml.includes("Rekonsiliasi pembayaran Midtrans"));
+
   console.log(`\nSelesai: ${passed} lolos, ${failed} gagal`);
   if (failed > 0) process.exitCode = 1;
 }
